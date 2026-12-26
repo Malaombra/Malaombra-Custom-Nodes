@@ -11,6 +11,8 @@ NODE_DISPLAY_NAME_MAPPINGS = {}
 _BASE_DIR = Path(__file__).resolve().parent
 _NODES_DIR = _BASE_DIR / "nodes"
 
+WEB_DIRECTORY = "./web"
+
 
 def _auto_update_repository(repo_dir: Path):
     log_prefix = "[Malaombra-Custom-Nodes][AutoUpdate]"
@@ -91,4 +93,4 @@ if _NODES_DIR.exists():
             NODE_DISPLAY_NAME_MAPPINGS.update(display_mappings)
 
 
-__all__ = ["NODE_CLASS_MAPPINGS", "NODE_DISPLAY_NAME_MAPPINGS"]
+__all__ = ["NODE_CLASS_MAPPINGS", "NODE_DISPLAY_NAME_MAPPINGS", "WEB_DIRECTORY"]
