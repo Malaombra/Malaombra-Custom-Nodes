@@ -8,7 +8,6 @@ const STUDIO = "MalaombraImageStudio", INPUT = "MalaombraStudioInput", START = "
 const FLOWS = { generate: "Generate", edit: "Edit", join: "Join", upscale: "Enlarge", background: "Background" };
 /** What a result says about where it comes from. */
 const MADE = { generate: "Generated", edit: "Edited", join: "Joined", upscale: "Enlarged", background: "Background removed" };
-const LAYOUTS = { column: "one above the other", row: "side by side", grid: "grid" };
 const SIDES = ["inputs", "outputs"];
 const ON = 0, OFF = 2; // LiteGraph: always, never
 
@@ -412,8 +411,9 @@ function setupStudio(node) {
     if (/^(INPUT|SELECT|TEXTAREA)$/.test(event.target.tagName)) return;
     const bench = readBench(node), list = listOf(node, side), item = currentOf(node, side), at = list.findIndex((other) => other.id === item?.id), grid = bench.grid[side];
     const go = (step) => () => { const next = list[Math.max(0, Math.min(list.length - 1, at + step))]; if (next) select(node, next.id); };
+    const right = grid ? 1 : -1; // the grid begins with the newest; one at a time, the newest is the last on the right
     const act = {
-      ArrowLeft: go(-1), ArrowRight: go(1), Home: go(-list.length), End: go(list.length),
+      ArrowLeft: go(-right), ArrowRight: go(right), Home: go(-right * list.length), End: go(right * list.length),
       ...(grid ? { ArrowUp: go(-sides[side].grid.columns()), ArrowDown: go(sides[side].grid.columns()) } : {}),
       Enter: () => bench.asking ? remove(bench.asking) : showGrid(side, !grid), " ": () => item && pick([item.id]), Delete: () => askDelete(side, targets(item)),
       Escape: () => { if (bench.asking) bench.asking = null; else if (bench.picks.length) clearPicks(node); else bench.grid[side] = false; },
@@ -465,16 +465,16 @@ function setupStudio(node) {
   function paintSide(side) {
     const parts = sides[side], bench = readBench(node), list = listOf(node, side), item = currentOf(node, side), at = list.indexOf(item), input = side === "inputs";
     const grid = bench.grid[side] && list.length > 0, items = targets(item), drafts = items.filter((other) => !other.kept).length;
-    const go = (step) => () => { select(node, list[(at + step + list.length) % list.length].id); };
+    const older = list[at + 1], newer = list[at - 1]; // the list begins with the newest, that here is the last on the right
     parts.head.replaceChildren(el("b", { textContent: input ? "Your pictures" : "Results" }),
-      el("span", { textContent: !list.length ? "" : grid ? `${list.length} pictures` : `${at + 1}/${list.length}` }), ...(grid ? [parts.grid.zoom, four(side, false)] : []));
+      el("span", { textContent: !list.length ? "" : grid ? `${list.length} pictures` : `${list.length - at}/${list.length}` }), ...(grid ? [parts.grid.zoom, four(side, false)] : []));
     parts.box.classList.toggle("folder", grid);
     if (grid) {
       if (parts.stage.firstChild !== parts.grid.box) parts.stage.replaceChildren(parts.grid.box);
       parts.grid.paint(list, { current: item.id, picks: bench.picks, used: usedPictures(), feed: chosen().map((other) => other.id) });
     } else parts.stage.replaceChildren(...(item
-      ? [button("‹", go(-1), { off: list.length < 2, title: "Newer" }), picture(side, list[at - 1], "aside"), picture(side, item, "centre"), picture(side, list[at + 1], "aside"),
-        button("›", go(1), { off: list.length < 2, title: "Older" })]
+      ? [button("‹", () => select(node, older.id), { off: !older, title: "Older" }), picture(side, older, "aside"), picture(side, item, "centre"), picture(side, newer, "aside"),
+        button("›", () => select(node, newer.id), { off: !newer, title: "Newer" })]
       : [el("p", { textContent: folder.problem || (!folder.ready ? "Reading the folder…" : input ? "Load a picture, drop it here, or click here and press Ctrl+V" : "The results appear here") })]));
     parts.about.textContent = item ? [!item.kept && "DRAFT", item.note || item.id, `${item.width}×${item.height}`, item.seed !== undefined && `seed ${item.seed}`, item.parts > 1 && `${item.parts} joined`]
       .filter(Boolean).join(" · ") : "";
@@ -512,13 +512,9 @@ function setupStudio(node) {
   }
   function paint() {
     const bench = readBench(node), all = allOf(node), picked = bench.picks.map((id) => all.get(id)).filter(Boolean);
-    const joiner = owner("join", "layout");
-    const layout = el("select", { on: { change: () => { setValue(joiner, "layout", layout.value); paint(); } } },
-      ...Object.entries(LAYOUTS).map(([key, label]) => el("option", { value: key, textContent: label, selected: joiner && value(joiner, "layout") === key })));
-    layout.disabled = !joiner;
     common.replaceChildren(
       button("Generate from text", (event) => use(event, "generate"), { main: true, off: !resultOf("generate"), title: "Opens GENERATE. Ctrl + click: starts it now" }), el("i", { className: "mlb-line" }),
-      el("b", { textContent: `${picked.length} selected` }), layout,
+      el("b", { textContent: `${picked.length} selected` }),
       button("Join selected", (event) => use(event, "join", picked), { off: picked.length < 2 || !resultOf("join"), title: "Select at least two pictures" }),
       button("Edit selected", (event) => use(event, "edit", picked), { off: !picked.length || !resultOf("edit") }),
       button("Clear selection", () => clearPicks(node), { off: !picked.length }),
@@ -530,8 +526,7 @@ function setupStudio(node) {
     node.studioOffer();
     painted = signature();
   }
-  const signature = () => JSON.stringify([folder.stamp, folder.problem, value(node, "state"), Object.keys(FLOWS).map((flow) => Boolean(resultOf(flow))), value(find(SLOTS) || node, "slots"),
-    value(owner("join", "layout") || node, "layout")]);
+  const signature = () => JSON.stringify([folder.stamp, folder.problem, value(node, "state"), Object.keys(FLOWS).map((flow) => Boolean(resultOf(flow))), value(find(SLOTS) || node, "slots")]);
   let painted = "";
   node.studioPaint = paint;
   node.studioReveal = (side, id) => sides[side].grid.reveal(id);
