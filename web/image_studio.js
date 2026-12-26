@@ -442,10 +442,12 @@ function setupStudio(node) {
     const fit = el("div", { className: "mlb-fit" }, image);
     fit.style.setProperty("--shape", (item.width || 1) / (item.height || 1));
     box.append(fit);
-    if (centre && side === "outputs" && bench.compare && item.before) fit.append(slider(item));
+    const comparing = centre && side === "outputs" && bench.compare && item.before;
+    if (comparing) fit.append(slider(item));
     if (centre || order >= 0) fit.append(el("button", { type: "button", className: `mlb-pick${order >= 0 ? " on" : ""}`, title: "Click: select, in order",
       textContent: order >= 0 ? order + 1 : "", on: { click: (event) => { event.stopPropagation(); pick([item.id]); } } }));
-    if (chosen().some((other) => other.id === item.id)) fit.append(el("em", { className: "mlb-in", textContent: "input" }));
+    // "before" stands in the same corner
+    if (!comparing && chosen().some((other) => other.id === item.id)) fit.append(el("em", { className: "mlb-in", textContent: "input" }));
     if (centre) fit.append(four(side, true));
     return box;
   }
