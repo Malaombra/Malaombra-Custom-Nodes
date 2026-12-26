@@ -13,7 +13,7 @@ from comfy_execution.graph_utils import ExecutionBlocker
 
 from .malaombra import library, shelf, takes
 from .malaombra.bridge import run_node
-from .malaombra.models import apply_loras
+from .malaombra.models import EDIT_FILES, apply_loras
 from .malaombra.pictures import SHAPES, board, crop_square, head_box, parse_colour, plain, resize, subject_box
 
 Models = io.Custom("MALAOMBRA_MODELS")
@@ -112,11 +112,8 @@ def on_plain(image, mask, colour, margin: float, crop: bool):
     return result, mask
 
 
-FAMILIES = {"generate": "krea", "edit": "qwen", "edit (H3 Image)": "h3_image"}
-
-
 def family_input():
-    return io.Combo.Input("family", options=list(FAMILIES), default="generate", tooltip="The flow whose files are opened. They are chosen in the model nodes")
+    return io.Combo.Input("family", options=["generate", "edit"], default="generate", tooltip="The flow whose files are opened. They are chosen in the model nodes")
 
 
 class LoadModel(io.ComfyNode):
@@ -129,7 +126,7 @@ class LoadModel(io.ComfyNode):
 
     @classmethod
     def execute(cls, models, family) -> io.NodeOutput:
-        return io.NodeOutput(models.diffusion(FAMILIES[family]))
+        return io.NodeOutput(models.diffusion(models.flow_family(family)))
 
 
 class LoadText(io.ComfyNode):
@@ -142,7 +139,7 @@ class LoadText(io.ComfyNode):
 
     @classmethod
     def execute(cls, models, family) -> io.NodeOutput:
-        return io.NodeOutput(models.text(FAMILIES[family]))
+        return io.NodeOutput(models.text(models.flow_family(family)))
 
 
 class LoadVae(io.ComfyNode):
@@ -155,7 +152,7 @@ class LoadVae(io.ComfyNode):
 
     @classmethod
     def execute(cls, models, family) -> io.NodeOutput:
-        return io.NodeOutput(models.vae(FAMILIES[family]))
+        return io.NodeOutput(models.vae(models.flow_family(family)))
 
 
 class LoadTools(io.ComfyNode):
@@ -483,42 +480,65 @@ class LoadSeedvr(io.ComfyNode):
 METHODS = {"faithful (real detail)": "seedvr", "creative (invents detail)": "krea", "instant (nothing redrawn)": "rtx"}
 
 
-EDITORS = {"Qwen Image 2.1": "qwen", "MiniMax H3 Image": "h3"}
-
-
 class OneBranch(io.ComfyNode):
-    """A choice between branches that all make a picture. The others do not run, and their models are not opened."""
+    """A choice between branches that all make a picture. The others do not run."""
 
-    NAME = TITLE = FIELD = ""
-    BRANCHES: dict = {}
+    NAME = TITLE = ABOUT = ""
+    BRANCHES: tuple = ()
+
+    @classmethod
+    def choice(cls):
+        """The field that chooses."""
+        raise NotImplementedError
+
+    @classmethod
+    def branch(cls, given: dict) -> str:
+        raise NotImplementedError
 
     @classmethod
     def define_schema(cls):
         return io.Schema(
-            node_id=cls.NAME, display_name=cls.TITLE, category=STEPS, description=f"Only the branch of the chosen {cls.FIELD} runs.",
-            inputs=[io.Combo.Input(cls.FIELD, options=list(cls.BRANCHES), default=next(iter(cls.BRANCHES))),
-                    *[io.Image.Input(name, optional=True, lazy=True) for name in cls.BRANCHES.values()]],
+            node_id=cls.NAME, display_name=cls.TITLE, category=STEPS, description=cls.ABOUT,
+            inputs=[cls.choice(), *[io.Image.Input(name, optional=True, lazy=True) for name in cls.BRANCHES]],
             outputs=[io.Image.Output(display_name="image")])
 
     @classmethod
     def check_lazy_status(cls, **given):
-        name = cls.BRANCHES[given[cls.FIELD]]
+        name = cls.branch(given)
         return [name] if name in given and given[name] is None else []
 
     @classmethod
     def execute(cls, **given) -> io.NodeOutput:
-        name = cls.BRANCHES[given[cls.FIELD]]
+        name = cls.branch(given)
         if given.get(name) is None:
             raise ValueError(f"Nothing is connected to '{name}'")
         return io.NodeOutput(given[name])
 
 
 class ChooseMethod(OneBranch):
-    NAME, TITLE, FIELD, BRANCHES = "MalaombraEnlargeMethod", "Enlarge Method", "method", METHODS
+    NAME, TITLE, ABOUT = "MalaombraEnlargeMethod", "Enlarge Method", "Only the branch of the chosen method runs."
+    BRANCHES = tuple(METHODS.values())
+
+    @classmethod
+    def choice(cls):
+        return io.Combo.Input("method", options=list(METHODS), default=next(iter(METHODS)))
+
+    @classmethod
+    def branch(cls, given):
+        return METHODS[given["method"]]
 
 
 class ChooseEditor(OneBranch):
-    NAME, TITLE, FIELD, BRANCHES = "MalaombraEditModel", "Model of the Edit", "model", EDITORS
+    NAME, TITLE, ABOUT = "MalaombraEditModel", "Model of the Edit", "Only the branch of the model chosen in 'Main Models' runs."
+    BRANCHES = tuple(EDIT_FILES["edit_model"])
+
+    @classmethod
+    def choice(cls):
+        return Models.Input("models")
+
+    @classmethod
+    def branch(cls, given):
+        return given["models"].flow_family("edit")
 
 
 MADE = {"generate": "Generated", "edit": "Edited", "join": "Joined", "upscale": "Enlarged", "background": "No background"}

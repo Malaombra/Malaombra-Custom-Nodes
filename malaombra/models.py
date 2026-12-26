@@ -7,6 +7,7 @@ last model node: when ComfyUI empties its cache they are freed with it.
 from __future__ import annotations
 
 import gc
+import re
 import weakref
 
 from .bridge import run_node
@@ -16,10 +17,20 @@ _OPEN = weakref.WeakValueDictionary()  # a file that is still open somewhere is 
 
 FAMILIES = {
     "krea": {"unet": "krea_model", "clip": "krea_text", "vae": "krea_vae", "clip_type": "krea2"},
-    "qwen": {"unet": "qwen_model", "clip": "qwen_text", "vae": "qwen_vae", "clip_type": "qwen_image"},
-    "h3_image": {"unet": "h3_image_model", "clip": "h3_text", "vae": "h3_image_vae", "clip_type": "minimax"},
+    "qwen": {"unet": "edit_model", "clip": "edit_text", "vae": "edit_vae", "clip_type": "qwen_image"},
+    "h3_image": {"unet": "edit_model", "clip": "edit_text", "vae": "edit_vae", "clip_type": "minimax"},
     "h3": {"clip": "h3_text", "vae": "h3_video_vae", "clip_type": "minimax"},
 }
+
+
+# EDIT works with two models, and the file chosen says which: field -> family -> what the names of its files contain.
+# The fields offer only these files, and the panel uses the same words to make the text encoder and the VAE follow.
+_EDITORS = {"qwen": r"qwen.?image.?2[._-]?1(?!\d)", "h3_image": r"h3.?image"}
+EDIT_FILES = {"edit_model": _EDITORS, "edit_text": {"qwen": r"qwen3.?vl.?8b", "h3_image": r"minimax.?h3"}, "edit_vae": _EDITORS}
+
+
+def edit_family(field: str, name: str | None) -> str | None:
+    return next((family for family, words in EDIT_FILES[field].items() if re.search(words, name or "", re.IGNORECASE)), None)
 
 
 class ModelStore:
@@ -31,6 +42,18 @@ class ModelStore:
 
     def key(self) -> dict:
         return dict(sorted(self.files.items()))
+
+    def flow_family(self, flow: str) -> str:
+        """The family that a flow of the pictures uses. For EDIT the main model decides it."""
+        if flow != "edit":
+            return "krea"
+        family = edit_family("edit_model", self.files.get("edit_model"))
+        if family is None:
+            raise ValueError("Choose the model of EDIT in 'Main Models', field 'Edit'")
+        for field, kind in (("edit_text", "text encoder"), ("edit_vae", "VAE")):
+            if edit_family(field, self.files.get(field)) != family:
+                raise ValueError(f"The {kind} chosen for 'Edit' does not go with its main model: choose the one of the same model")
+        return family
 
     def make_room(self, family: str):
         """Frees every other family, of this and of other workflows, before loading this one."""

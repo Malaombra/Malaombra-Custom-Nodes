@@ -31,6 +31,7 @@ library = importlib.import_module("malaombra_pack.malaombra.library")
 shelf = importlib.import_module("malaombra_pack.malaombra.shelf")
 gallery = importlib.import_module("malaombra_pack.malaombra.gallery")
 loras = importlib.import_module("malaombra_pack.malaombra.loras")
+models = importlib.import_module("malaombra_pack.malaombra.models")
 routes = importlib.import_module("malaombra_pack.malaombra.routes")
 takes = importlib.import_module("malaombra_pack.malaombra.takes")
 
@@ -342,14 +343,41 @@ class Nodes(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Nothing is connected"):
             images.ChooseMethod.execute(method=chosen)
 
-    def test_only_the_chosen_model_of_the_edit_runs(self):
-        images, h3 = load_nodes("images"), "MiniMax H3 Image"
-        self.assertEqual(images.ChooseEditor.define_schema().inputs[0].default, "Qwen Image 2.1")
-        self.assertEqual(images.ChooseEditor.check_lazy_status(model=h3, qwen=None, h3=None), ["h3"])
-        self.assertEqual(images.ChooseEditor.execute(model=h3, h3=7).result, (7,))
-        panel = (Path(__file__).parents[1] / "web" / "image_studio.js").read_text("utf-8")
-        self.assertIn(f'const H3_IMAGE = "{h3}"', panel)
-        self.assertIn(h3, images.EDITORS)
+    def test_the_file_of_the_edit_says_which_model_runs(self):
+        images, store = load_nodes("images"), models.ModelStore
+        qwen = {"edit_model": "qwen_image_2.1_int8.safetensors", "edit_text": "qwen3vl_8b_int8.safetensors", "edit_vae": "qwen_image_2.1_vae.safetensors"}
+        h3_image = {"edit_model": "sub/MiniMax-H3-Image.safetensors", "edit_text": "qwen3vl_32b_minimax_h3_nvfp4.safetensors", "edit_vae": "minimax_h3_image_vae.safetensors"}
+        for files, family in ((qwen, "qwen"), (h3_image, "h3_image")):
+            chosen, given = store(files), dict.fromkeys(images.ChooseEditor.BRANCHES)
+            self.assertEqual(chosen.flow_family("edit"), family)
+            self.assertEqual(images.ChooseEditor.check_lazy_status(models=chosen, **given), [family])
+            self.assertEqual(images.ChooseEditor.execute(models=chosen, **{**given, family: 7}).result, (7,))
+            self.assertLessEqual({models.FAMILIES[family][part] for part in ("unet", "clip", "vae")}, set(files))
+        self.assertEqual(store({}).flow_family("generate"), "krea")
+        with self.assertRaisesRegex(ValueError, "Choose the model of EDIT"):
+            store({**qwen, "edit_model": "none"}).flow_family("edit")
+        with self.assertRaisesRegex(ValueError, "text encoder chosen for 'Edit'"):
+            store({**h3_image, "edit_text": qwen["edit_text"]}).flow_family("edit")
+        with self.assertRaisesRegex(ValueError, "VAE chosen for 'Edit'"):
+            store({**qwen, "edit_vae": h3_image["edit_vae"]}).flow_family("edit")
+
+    def test_the_edit_has_one_field_with_only_its_own_models(self):
+        studio, listed = load_nodes("studio"), folder_paths.get_filename_list
+        files = ["krea2_turbo_fp8.safetensors", "minimax_h3_image_int8.safetensors", "minimax_h3_ref2va_int8.safetensors", "qwen_image_2.1_bf16.safetensors",
+                 "qwen_image_2.1_int8.safetensors", "qwen_image_2512.safetensors", "qwen_image_edit_2509.safetensors"]
+        folder_paths.get_filename_list = lambda folder: files
+        try:
+            fields = {item.id: item for item in studio.StudioModels.define_schema().inputs}
+        finally:
+            folder_paths.get_filename_list = listed
+        self.assertEqual([name for name, item in fields.items() if (item.display_name or "").startswith("Edit")], ["edit_model"])
+        self.assertEqual(fields["edit_model"].options, ["none", files[1], files[3], files[4]])
+        self.assertEqual(fields["edit_model"].default, files[4])
+        self.assertEqual(fields["edit_model"].extra_dict["malaombra_kinds"], models.EDIT_FILES["edit_model"])
+        self.assertEqual(fields["krea_model"].options, ["none", *files])
+        panel = (ROOT / "web" / "image_studio.js").read_text("utf-8")
+        for family in models.EDIT_FILES["edit_model"]:
+            self.assertIn(f"{family}: ", panel)
 
     def test_h3_image_reads_the_pictures_by_its_own_names(self):
         images, seen = load_nodes("images"), {}
@@ -363,15 +391,6 @@ class Nodes(unittest.TestCase):
         self.assertIs(seen["images"]["image_2"], pictures[1])
         with self.assertRaisesRegex(ValueError, "up to 6 pictures"):
             images.ReadForH3.execute("clip", "vae", pictures * 4, "x", 1024, 1024)
-
-    def test_h3_image_shares_only_the_text_encoder_of_the_video(self):
-        images, studio = load_nodes("images"), load_nodes("studio")
-        from importlib import import_module
-        families = import_module(f"{images.__name__.rsplit('.', 1)[0]}.malaombra.models").FAMILIES
-        self.assertEqual(families["h3_image"]["clip"], families["h3"]["clip"])
-        fields = {name for kind in (studio.MAIN, studio.TEXT, studio.VAES) for name, *_ in kind}
-        for family in images.FAMILIES.values():
-            self.assertLessEqual({families[family][part] for part in ("unet", "clip", "vae")}, fields)
 
     def test_removing_the_background_keeps_the_size(self):
         images = load_nodes("images")

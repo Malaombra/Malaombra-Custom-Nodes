@@ -2,6 +2,7 @@ import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
 import { ask, el, find, govern, groupOf, overCanvas, panel, setValue, stepTitle, value, viewUrl, visit, widget } from "./common.js";
 import { folder, pictureGrid, readFolder, smallUrl } from "./image_folder.js";
+import { editor } from "./models.js";
 
 const STUDIO = "MalaombraImageStudio", INPUT = "MalaombraStudioInput", START = "MalaombraStudioStart", RESULT = "MalaombraStudioResult", SLOTS = "MalaombraSceneReferences";
 const FLOWS = { generate: "Generate", edit: "Edit", join: "Join", upscale: "Enlarge", background: "Background" };
@@ -52,10 +53,10 @@ function pixels(maker) {
   const [a, b] = [Number(ratio[1]), Number(ratio[2])], short = Math.max(256, near16(long * Math.min(a, b) / Math.max(a, b)));
   return a >= b ? [long, short] : [short, long];
 }
-const H3_IMAGE = "MiniMax H3 Image"; // as nodes/images/nodes.py calls it
-const withH3 = (maker) => value(maker, "model") === H3_IMAGE;
+const EDITORS = { qwen: "Qwen Image", h3_image: "H3 Image" };
+const withH3 = () => editor() === "h3_image";
 /** The size that EDIT makes: H3 Image works in larger steps. */
-const made = (maker) => { const size = pixels(maker); return size && withH3(maker) ? size.map((side) => Math.round(side / 32) * 32) : size; };
+const edited = (maker) => { const size = pixels(maker); return size && withH3() ? size.map((side) => Math.round(side / 32) * 32) : size; };
 /** A picture within 5% of the limit counts as already there. */
 const NEARLY = 1.05;
 /** The size of an enlarged picture, or null when it is already as large as the limit. */
@@ -99,8 +100,8 @@ const RULES = {
     fillPrompt(node);
     const { off, hidden } = RULES.generate(node);
     // H3 Image has its own six steps, and reads no negative prompt
-    if (withH3(node)) return { off: { ...off, turbo: true, negative: true, steps: true, cfg: true, sampler_name: true, scheduler: true }, hidden: { negative_prompt: true } };
-    return { off: { ...off, cfg: off.steps }, hidden };
+    if (withH3()) return { off: { ...off, turbo: true, negative: true, steps: true, cfg: true, sampler_name: true, scheduler: true }, hidden: { negative_prompt: true } };
+    return { off: { ...off, negative: false, cfg: off.steps }, hidden };
   },
   upscale(node) {
     const creative = String(value(node, "method")).startsWith("creative");
@@ -161,7 +162,7 @@ function start(flow, items = []) {
     if (studio && items.length) readBench(studio).feed = items.map((item) => item.id);
     const maker = ["generate", "edit"].includes(flow) && owner(flow, "seed");
     if (maker && freshSeed(end)) setValue(maker, "seed", Math.floor(Math.random() * 0xffffffff));
-    const steps = [...(items.length === 1 && items[0].steps || []), MADE[flow] + (flow === "edit" && maker && withH3(maker) ? " with H3 Image" : "")];
+    const steps = [...(items.length === 1 && items[0].steps || []), MADE[flow] + (flow === "edit" && withH3() ? " with H3 Image" : "")];
     const about = { note: steps.join(" → "), steps };
     if (maker) about.seed = value(maker, "seed");
     if (["edit", "upscale", "background"].includes(flow)) about.before = items[0].file.filename;
@@ -523,8 +524,6 @@ function setupStudio(node) {
       button("Clear selection", () => clearPicks(node), { off: !picked.length }),
       el("i", { className: "mlb-line" }), el("button", { type: "button", className: bench.draft ? "on" : "", textContent: bench.draft ? "Drafts: on" : "Drafts: off",
         title: "Off: every result is saved. On: the new results are drafts, deleted when ComfyUI starts unless you save them", on: { click: attempt(() => { bench.draft = !bench.draft; saveBench(node); }) } }),
-      el("button", { type: "button", className: blurred() ? "on" : "", textContent: "Blur pictures",
-        title: "Hides the pictures behind a blur, only on this screen: the files do not change", on: { click: attempt(() => blur(!blurred())) } }),
       el("small", { textContent: "Click: opens the flow · Ctrl + click: starts it" }));
     for (const side of SIDES) paintSide(side);
     for (const other of app.graph?._nodes || []) if ([INPUT, START].includes(other.type)) other.studioRefresh?.();
@@ -599,8 +598,9 @@ function outcome(flow, item) {
     const maker = owner(flow, "up_to"), size = item && maker && enlarged(item, maker);
     return !item ? "" : size ? `it becomes ${size.join("×")}` : "nothing to enlarge";
   }
-  const maker = ["generate", "edit"].includes(flow) && owner(flow, "size"), size = maker && made(maker);
-  return !maker ? "" : size ? `${size.join(" × ")} px` : "shape chosen by itself";
+  const maker = ["generate", "edit"].includes(flow) && owner(flow, "size"), size = maker && (flow === "edit" ? edited : pixels)(maker);
+  const by = flow === "edit" && EDITORS[editor()];
+  return !maker ? "" : (size ? `${size.join(" × ")} px` : "shape chosen by itself") + (by ? ` · ${by}` : "");
 }
 
 /** The left end of a flow: what goes in, and the button that starts it. */
@@ -659,6 +659,10 @@ const SETUPS = { [STUDIO]: setupStudio, [SLOTS]: setupSlots, [INPUT]: setupInput
 
 app.registerExtension({
   name: "malaombra.images",
+  // ComicChat has a button for it above the board; everywhere it is in the menu, and it can have a key
+  commands: [{ id: "Malaombra.BlurPictures", label: "Blur pictures", icon: "pi pi-eye-slash", active: blurred, function: () => blur(!blurred()),
+    tooltip: "Hides the pictures of the studio behind a blur, only on this screen: the files do not change" }],
+  menuCommands: [{ path: ["Malaombra"], commands: ["Malaombra.BlurPictures"] }],
   beforeRegisterNodeDef(nodeType, nodeData) {
     if (nodeData.name === "MalaombraEditInstructions") presets = nodeData.input?.required?.task?.[1]?.malaombra_texts || {};
     const setup = SETUPS[nodeData.name];
