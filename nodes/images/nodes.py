@@ -657,22 +657,6 @@ class StudioInput(io.ComfyNode):
         return io.NodeOutput(pictures)
 
 
-class StudioStart(io.ComfyNode):
-    """The beginning of the flow that needs no picture: only its button."""
-
-    @classmethod
-    def define_schema(cls):
-        return io.Schema(
-            node_id="MalaombraStudioStart", display_name="Start of a Flow", category=CATEGORY,
-            description="Starts the flow that makes a picture from text. No picture goes in, so it has no wires.",
-            inputs=[io.Combo.Input("flow", options=["generate"], default="generate", tooltip="The flow that this node starts")],
-            outputs=[])
-
-    @classmethod
-    def execute(cls, flow) -> io.NodeOutput:
-        return io.NodeOutput()
-
-
 class StudioResult(io.ComfyNode):
     """The end of a flow. It gives the picture back to the Image Studio without a wire: ComfyUI does not run loops."""
 
@@ -699,6 +683,6 @@ class StudioResult(io.ComfyNode):
 
 
 NODE_CLASS_MAPPINGS = {node.define_schema().node_id: node for node in (
-    ImageStudio, StudioInput, StudioStart, StudioResult, LoadModel, LoadText, LoadVae, LoadTools, QwenTurboFile, ApplyLoras, EditInstructions, PictureSize, EditSize, ExactSize,
+    ImageStudio, StudioInput, StudioResult, LoadModel, LoadText, LoadVae, LoadTools, QwenTurboFile, ApplyLoras, EditInstructions, PictureSize, EditSize, ExactSize,
     SplitPictures, ReferenceBoard, PlainBackground, EnlargeSize, ResizePicture, RtxEnlarge, LoadSeedvr, FreeMemory, ChooseMethod, ChooseEditor, ReadForH3, FaceCloseUp)}
 NODE_DISPLAY_NAME_MAPPINGS = {name: node.define_schema().display_name for name, node in NODE_CLASS_MAPPINGS.items()}

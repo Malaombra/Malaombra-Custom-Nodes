@@ -82,7 +82,7 @@
 .mlb-goes b { position:absolute; top:6px; right:6px; min-width:20px; padding:1px 5px; border-radius:10px; background:#2f7fd6; text-align:center; } .mlb-blur .mlb-goes img { filter:blur(12px); }
 .mlb-goes button { position:absolute; top:50%; left:4px; min-height:44px; padding:0 8px; transform:translateY(-50%); background:#000a; font-size:16px; } .mlb-goes button+button { left:auto; right:4px; }
 .mlb-goes button.mlb-base { top:6px; left:6px; right:auto; min-height:22px; padding:0 8px; transform:none; border-radius:11px; font-size:12px; } .mlb-goes button.mlb-base.on { border-color:#8fc0f5; background:#2f7fd6; }
-.mlb-card label { text-align:center; } .mlb-card .mlb-state { white-space:normal; max-height:80px; text-align:center; } .mlb-about.bad { color:#ef8a80; } .mlb-card button.main { min-height:34px; font-weight:bold; } .mlb-card [hidden] { display:none; }
+.mlb-card label { text-align:center; } .mlb-card .mlb-state { white-space:normal; max-height:80px; text-align:center; } .mlb-about.bad { color:#ef8a80; } .mlb-wrap { white-space:normal; } .mlb-card button.main { min-height:34px; font-weight:bold; } .mlb-card [hidden] { display:none; }
 .mlb button.mlb-halves { position:absolute; top:8px; right:46px; width:30px; height:30px; min-height:0; padding:6px; border:1px solid #fff9; background:#000a; } .mlb button.mlb-halves.on { border-color:#ffc266; background:#6b4712; }
 .mlb-halves i { display:block; height:100%; border:2px solid #fff; border-radius:2px; background:linear-gradient(90deg,#fff 50%,transparent 50%); } /* before and after */
 .mlb-desk { flex:1 1 0; min-height:0; display:grid; place-items:center; container-type:size; border-radius:6px; background:#0c0c0c; } .mlb-desk[hidden], .mlb-bar[hidden], .mlb-byhand[hidden] { display:none; }

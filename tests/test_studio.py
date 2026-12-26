@@ -406,7 +406,7 @@ class Nodes(unittest.TestCase):
         given = [torch.zeros(1, 8, 8, 3)]
         self.assertIs(images.StudioInput.execute(given, "edit").result[0], given)
         flows = lambda node: next(item for item in node.define_schema().inputs if item.id == "flow").options
-        self.assertEqual(flows(images.StudioStart) + flows(images.StudioInput), flows(images.StudioResult))
+        self.assertEqual(["generate", *flows(images.StudioInput)], flows(images.StudioResult))  # only the first needs no picture
 
     def test_only_the_chosen_way_to_enlarge_runs(self):
         images = load_nodes("images")

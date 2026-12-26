@@ -5,7 +5,7 @@ import { folder, pictureGrid, readFolder, smallUrl } from "./image_folder.js";
 import { centres, setupSheet } from "./join_sheet.js";
 import { editor } from "./models.js";
 
-const JOINER = "MalaombraReferenceBoard", STUDIO = "MalaombraImageStudio", INPUT = "MalaombraStudioInput", START = "MalaombraStudioStart", RESULT = "MalaombraStudioResult", SLOTS = "MalaombraSceneReferences";
+const JOINER = "MalaombraReferenceBoard", STUDIO = "MalaombraImageStudio", INPUT = "MalaombraStudioInput", RESULT = "MalaombraStudioResult", SLOTS = "MalaombraSceneReferences";
 const FLOWS = { generate: "Generate", edit: "Edit", join: "Join", upscale: "Enlarge", background: "Background" };
 /** What a result says about where it comes from. */
 const MADE = { generate: "Generated", edit: "Edited", join: "Joined", upscale: "Enlarged", background: "Background removed" };
@@ -541,7 +541,7 @@ function setupStudio(node) {
         title: "Off: every result is saved. On: the new results are drafts, deleted when ComfyUI starts unless you save them", on: { click: attempt(() => { bench.draft = !bench.draft; saveBench(node); }) } }),
       el("small", { textContent: "Click: opens the flow · Ctrl + click: starts it" }));
     for (const side of SIDES) paintSide(side);
-    for (const other of app.graph?._nodes || []) if ([INPUT, START, JOINER].includes(other.type)) other.studioRefresh?.();
+    for (const other of app.graph?._nodes || []) if ([INPUT, RESULT, JOINER].includes(other.type)) other.studioRefresh?.();
     node.studioOffer();
     painted = signature();
   }
@@ -599,7 +599,7 @@ function setupSlots(node) {
 /** The pictures for a flow, what to say about them, and what stops it. */
 function going(flow) {
   const all = chosen(), many = all.length;
-  if (flow === "generate") return { items: [], text: "Only your text goes in" };
+  if (flow === "generate") return { items: [], text: "" };
   if (!many) return { items: [], text: "Load a picture in the Image Studio", stop: true };
   if (flow === "join") return { items: all, text: many < 2 ? "Select at least two pictures" : `${many} pictures, in this order`, stop: many < 2 };
   if (flow === "edit" && many > 6) return { items: all, text: `6 pictures at most: ${many} are selected`, stop: true };
@@ -621,19 +621,11 @@ function outcome(flow, items) {
     like && size && Math.max(...size) > 2048 && "made at 2048, then enlarged", EDITORS[editor()]].filter(Boolean).join(" · ");
 }
 
-/** The left end of a flow: what goes in, and the button that starts it. */
+/** The left end of a flow: the pictures that go in. */
 function setupInput(node) {
   const flowOf = () => value(node, "flow");
-  const fresh = el("input", { type: "checkbox", on: { change: () => { const end = resultOf(flowOf()); if (end) (end.properties ||= {}).malaombraFreshSeed = fresh.checked; } } });
-  const make = el("button", { type: "button", className: "main", on: { click: async () => {
-    const flow = flowOf();
-    try { await start(flow, going(flow).items); }
-    catch (error) { report(flow, `Error: ${error.message || error}`, "bad"); }
-    find(STUDIO)?.studioPaint();
-  } } });
-  const feed = el("div", { className: "mlb-feed" }), caption = el("span", { className: "mlb-about" }), result = el("span", { className: "mlb-about" });
-  const seeds = el("label", {}, fresh, " new seed every time");
-  panel(node, node.type === START ? 90 : 170, el("div", { className: "mlb mlb-card" }, feed, caption, make, result, seeds));
+  const feed = el("div", { className: "mlb-feed" }), caption = el("span", { className: "mlb-about" });
+  panel(node, 120, el("div", { className: "mlb mlb-card" }, feed, caption));
 
   let drawn = null, before = [], at = 0;
   const turn = (step) => (event) => { event.stopPropagation(); at += step; node.studioRefresh(); };
@@ -649,7 +641,7 @@ function setupInput(node) {
         on: { click: (event) => { event.stopPropagation(); setValue(maker, "base", String(at + 1)); node.studioRefresh(); } } })]));
   };
   node.studioRefresh = () => {
-    const flow = flowOf(), end = resultOf(flow), { items, text, stop } = going(flow), ids = items.map((item) => item.id), last = before[at];
+    const flow = flowOf(), { items, text, stop } = going(flow), ids = items.map((item) => item.id), last = before[at];
     if (flow === "edit") entering = items.length;
     if (ids.join("/") !== before.join("/")) {
       // a picture added to the selection is shown at once; otherwise the same one stays
@@ -663,36 +655,44 @@ function setupInput(node) {
     if (key !== drawn) {
       drawn = key;
       feed.replaceChildren(...(items.length ? [card(items, flow)] : []));
-      feed.hidden = flow === "generate";
       node.setDirtyCanvas?.(true, true); // the fields of the flow are greyed at a drawing
     }
     caption.textContent = caption.title = text;
     caption.classList.toggle("bad", Boolean(stop));
-    make.textContent = FLOWS[flow];
-    make.disabled = Boolean(stop || !end);
-    seeds.hidden = !["generate", "edit"].includes(flow);
-    fresh.checked = !end || freshSeed(end);
-    result.textContent = outcome(flow, items);
-    result.hidden = !result.textContent;
   };
   node.studioRefresh();
 }
 
-/** The right end of a flow: how it is going. The picture itself appears in the Image Studio. */
+/** The right end of a flow: the button that starts it, what it will make and how it is going. The picture itself appears in the Image Studio. */
 function setupResult(node) {
-  const status = el("div", { className: "mlb-state" });
+  const flowOf = () => value(node, "flow"), status = el("div", { className: "mlb-state" }), result = el("span", { className: "mlb-about mlb-wrap" });
+  const fresh = el("input", { type: "checkbox", on: { change: () => { (node.properties ||= {}).malaombraFreshSeed = fresh.checked; } } });
+  const seeds = el("label", {}, fresh, " new seed every time");
+  const make = el("button", { type: "button", className: "main", on: { click: async () => {
+    const flow = flowOf();
+    try { await start(flow, going(flow).items); }
+    catch (error) { report(flow, `Error: ${error.message || error}`, "bad"); }
+    find(STUDIO)?.studioPaint();
+  } } });
   const back = el("button", { type: "button", textContent: "↩ Image Studio", title: "Goes back to the carousels", on: { click: () => { const studio = find(STUDIO); if (studio) visit(studio, false); } } });
   node.studioSay = (text, kind = "") => { status.textContent = status.title = text; status.className = `mlb-state ${kind}`; };
-  panel(node, 100, el("div", { className: "mlb mlb-card" }, status, back));
+  panel(node, 170, el("div", { className: "mlb mlb-card" }, make, result, seeds, status, back));
   node.studioRefresh = () => {
-    const flow = value(node, "flow"), maker = RULES[flow] && owner(flow, RULED[flow]);
+    const flow = flowOf(), maker = RULES[flow] && owner(flow, RULED[flow]), { items, text, stop } = going(flow);
     if (maker) govern(maker, RULES[flow]);
     if (flow === "edit" && maker) fillPrompt(maker);
+    make.textContent = FLOWS[flow];
+    make.disabled = Boolean(stop);
+    result.textContent = stop ? text : outcome(flow, items);
+    result.classList.toggle("bad", Boolean(stop));
+    result.hidden = !result.textContent;
+    seeds.hidden = !["generate", "edit"].includes(flow);
+    fresh.checked = freshSeed(node);
   };
   node.studioRefresh();
 }
 
-const SETUPS = { [STUDIO]: setupStudio, [SLOTS]: setupSlots, [INPUT]: setupInput, [START]: setupInput, [RESULT]: setupResult, [JOINER]: (node) => setupSheet(node, chosen) };
+const SETUPS = { [STUDIO]: setupStudio, [SLOTS]: setupSlots, [INPUT]: setupInput, [RESULT]: setupResult, [JOINER]: (node) => setupSheet(node, chosen) };
 
 app.registerExtension({
   name: "malaombra.images",
