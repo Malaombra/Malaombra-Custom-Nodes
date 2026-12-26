@@ -70,12 +70,11 @@ function enlargeTo(item, limit) {
 // -- the flows ----------------------------------------------------------------------
 
 const resultOf = (flow) => app.graph?._nodes?.find((node) => node.type === RESULT && value(node, "flow") === flow);
-const isOn = (flow) => resultOf(flow)?.mode === ON;
-function switchFlow(flow, on) {
-  const end = resultOf(flow);
-  if (!end) throw new Error("This flow is not in the workflow");
-  for (const node of groupOf(end)) if (!/Note$/.test(node.type)) node.mode = on ? ON : OFF;
-  app.graph.setDirtyCanvas(true, true);
+/** A button runs only its own flow, so nothing has to be switched off. A flow that was muted wakes up when its button is pressed. */
+function wake(end) {
+  if (end.mode === ON) return;
+  for (const node of groupOf(end)) if (node.mode === OFF) node.mode = ON;
+  end.mode = ON;
 }
 /** The node of a flow that has this field: the subgraph shows the fields of its steps. */
 const owner = (flow, field) => { const end = resultOf(flow); return end && groupOf(end).find((node) => node !== end && widget(node, field)); };
@@ -103,7 +102,7 @@ function start(flow, items = []) {
   const turn = starting.then(async () => {
     const studio = find(STUDIO), end = resultOf(flow);
     if (!end) throw new Error("This flow is not in the workflow");
-    if (end.mode !== ON) throw new Error("This flow is off: switch it on above");
+    wake(end);
     const larger = flow === "upscale" && owner(flow, "up_to"), size = larger && enlarged(items[0], larger);
     if (larger && !size) return studio.studioTell(`This picture is already ${value(larger, "up_to").split(" ")[0]}: there is nothing to enlarge`);
     const maker = ["generate", "edit"].includes(flow) && owner(flow, "seed");
@@ -220,7 +219,7 @@ function setupStudio(node) {
   const button = (label, action, { main, title, off } = {}) => el("button", {
     type: "button", textContent: label, className: main ? "main" : "", title: title || "", disabled: Boolean(off), on: { click: attempt(action) } });
 
-  const common = el("div", { className: "mlb-bar mlb-middle" }), switches = el("div", { className: "mlb-bar mlb-middle" });
+  const common = el("div", { className: "mlb-bar mlb-middle" });
   const picker = el("input", { type: "file", accept: "image/*", multiple: true, hidden: true });
   picker.addEventListener("change", attempt(async () => { await upload(node, [...picker.files]); picker.value = ""; }));
   const sides = Object.fromEntries(SIDES.map((side) => {
@@ -307,7 +306,7 @@ function setupStudio(node) {
       : [el("p", { textContent: (input ? "Load a picture, drop it here, or click here and press Ctrl+V" : "The results appear here") })]));
     parts.about.textContent = item ? [item.note, `${item.width}×${item.height}`, item.seed !== undefined && `seed ${item.seed}`, item.parts > 1 && `${item.parts} joined`].filter(Boolean).join(" · ") : "";
     const send = (flow) => () => start(flow, [item]);
-    const off = (flow) => ({ off: !item || !isOn(flow) });
+    const off = (flow) => ({ off: !item || !resultOf(flow) });
     parts.tools.replaceChildren(
       ...(input ? [button("Load", () => picker.click(), { main: true })]
         : [button(item?.kept ? "Saved" : "Save", async () => { await keep(node, item); tell(`Saved in ${HOME}/Output: ${item.file.filename}`); },
@@ -339,28 +338,23 @@ function setupStudio(node) {
       ...Object.entries(LAYOUTS).map(([key, label]) => el("option", { value: key, textContent: label, selected: joiner && value(joiner, "layout") === key })));
     layout.disabled = !joiner;
     common.replaceChildren(
-      button("Generate from text", () => start("generate"), { main: true, off: !isOn("generate") }), el("i", { className: "mlb-line" }),
+      button("Generate from text", () => start("generate"), { main: true, off: !resultOf("generate") }), el("i", { className: "mlb-line" }),
       el("b", { textContent: `${picked.length} selected` }), layout,
-      button("Join selected", () => start("join", picked), { off: picked.length < 2 || !isOn("join"), title: "Select at least two pictures" }),
-      button("Edit selected", () => start("edit", picked), { off: !picked.length || !isOn("edit") }),
+      button("Join selected", () => start("join", picked), { off: picked.length < 2 || !resultOf("join"), title: "Select at least two pictures" }),
+      button("Edit selected", () => start("edit", picked), { off: !picked.length || !resultOf("edit") }),
       button("Clear selection", () => { bench.picks = []; saveBench(node); }, { off: !picked.length }),
       el("i", { className: "mlb-line" }), el("button", { type: "button", className: blurred() ? "on" : "", textContent: "Blur pictures",
         title: "Hides the pictures behind a blur, only on this screen: the files do not change", on: { click: attempt(() => blur(!blurred())) } }));
-    switches.replaceChildren(el("span", { textContent: `Flows:` }), ...Object.entries(FLOWS).map(([flow, label]) => {
-      const on = isOn(flow);
-      return el("button", { type: "button", className: `mlb-switch${on ? " on" : ""}`, disabled: !resultOf(flow), title: "Switch this flow on or off", textContent: label,
-        on: { click: attempt(() => switchFlow(flow, !on)) } });
-    }));
     for (const side of SIDES) paintSide(side);
     node.studioOffer();
     painted = signature();
   }
-  const signature = () => JSON.stringify([value(node, "state"), Object.keys(FLOWS).map((flow) => resultOf(flow)?.mode), value(find(SLOTS) || node, "slots"),
+  const signature = () => JSON.stringify([value(node, "state"), Object.keys(FLOWS).map((flow) => Boolean(resultOf(flow))), value(find(SLOTS) || node, "slots"),
     value(owner("join", "layout") || node, "layout")]);
   let painted = "";
   node.studioPaint = paint;
   node.studioRefresh = () => { if (signature() !== painted) paint(); };
-  panel(node, 560, el("div", { className: "mlb mlb-studio" }, switches, common, el("div", { className: "mlb-sides" }, sides.inputs.box, sides.outputs.box), status, picker));
+  panel(node, 560, el("div", { className: "mlb mlb-studio" }, common, el("div", { className: "mlb-sides" }, sides.inputs.box, sides.outputs.box), status, picker));
   paint();
 }
 
@@ -434,7 +428,6 @@ function setupResult(node) {
     bar.hidden = !STARTS.includes(flow);
     seeds.hidden = flow === "upscale";
     make.textContent = FLOWS[flow];
-    make.disabled = node.mode !== ON;
     fresh.checked = freshSeed(node);
     const maker = RULES[flow] && owner(flow, flow === "upscale" ? "up_to" : "turbo");
     if (maker) govern(maker, RULES[flow]);
