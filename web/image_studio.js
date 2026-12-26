@@ -52,6 +52,10 @@ function pixels(maker) {
   const [a, b] = [Number(ratio[1]), Number(ratio[2])], short = Math.max(256, near16(long * Math.min(a, b) / Math.max(a, b)));
   return a >= b ? [long, short] : [short, long];
 }
+const H3_IMAGE = "MiniMax H3 Image"; // as nodes/images/nodes.py calls it
+const withH3 = (maker) => value(maker, "model") === H3_IMAGE;
+/** The size that EDIT makes: H3 Image works in larger steps. */
+const made = (maker) => { const size = pixels(maker); return size && withH3(maker) ? size.map((side) => Math.round(side / 32) * 32) : size; };
 /** A picture within 5% of the limit counts as already there. */
 const NEARLY = 1.05;
 /** The size of an enlarged picture, or null when it is already as large as the limit. */
@@ -94,13 +98,15 @@ const RULES = {
   edit(node) {
     fillPrompt(node);
     const { off, hidden } = RULES.generate(node);
+    // H3 Image has its own six steps, and reads no negative prompt
+    if (withH3(node)) return { off: { ...off, turbo: true, negative: true, steps: true, cfg: true, sampler_name: true, scheduler: true }, hidden: { negative_prompt: true } };
     return { off: { ...off, cfg: off.steps }, hidden };
   },
   upscale(node) {
     const creative = String(value(node, "method")).startsWith("creative");
     return { off: { strength: !creative, prompt: !creative, seedvr_file: !String(value(node, "method")).startsWith("faithful") } };
   },
-  background: (node) => ({ off: { colour: Boolean(value(node, "transparent")) } }),
+  background: (node) => ({ off: { colour: Boolean(value(node, "transparent")), margin: !value(node, "crop") } }),
 };
 const RULED = { generate: "turbo", edit: "turbo", upscale: "up_to", background: "transparent" }; // a field that only the node of that flow has
 
@@ -155,7 +161,7 @@ function start(flow, items = []) {
     if (studio && items.length) readBench(studio).feed = items.map((item) => item.id);
     const maker = ["generate", "edit"].includes(flow) && owner(flow, "seed");
     if (maker && freshSeed(end)) setValue(maker, "seed", Math.floor(Math.random() * 0xffffffff));
-    const steps = [...(items.length === 1 && items[0].steps || []), MADE[flow]];
+    const steps = [...(items.length === 1 && items[0].steps || []), MADE[flow] + (flow === "edit" && maker && withH3(maker) ? " with H3 Image" : "")];
     const about = { note: steps.join(" → "), steps };
     if (maker) about.seed = value(maker, "seed");
     if (["edit", "upscale", "background"].includes(flow)) about.before = items[0].file.filename;
@@ -593,7 +599,7 @@ function outcome(flow, item) {
     const maker = owner(flow, "up_to"), size = item && maker && enlarged(item, maker);
     return !item ? "" : size ? `it becomes ${size.join("×")}` : "nothing to enlarge";
   }
-  const maker = ["generate", "edit"].includes(flow) && owner(flow, "size"), size = maker && pixels(maker);
+  const maker = ["generate", "edit"].includes(flow) && owner(flow, "size"), size = maker && made(maker);
   return !maker ? "" : size ? `${size.join(" × ")} px` : "shape chosen by itself";
 }
 

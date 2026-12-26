@@ -21,18 +21,20 @@ CATEGORY = "Malaombra/Studio"
 # field, folder, words that pick the default, label, tooltip
 MAIN = [
     ("krea_model", "diffusion_models", "krea2_turbo fp8", "Generate", "Pictures from text. The flow is made for a Krea 2 model"),
-    ("qwen_model", "diffusion_models", "qwen_image_2.1 int8", "Edit", "Pictures from other pictures. The flow is made for a Qwen Image 2.1 model"),
+    ("qwen_model", "diffusion_models", "qwen_image_2.1 int8", "Edit (Qwen Image)", "Pictures from other pictures. The flow is made for a Qwen Image 2.1 model"),
     ("h3_reference_model", "diffusion_models", "h3 ref2va", "Video from references", "Video from reference pictures, and character swap"),
-    ("h3_frames_model", "diffusion_models", "h3 fl2va", "Video from frames", "Video from the first and the last frame")]
+    ("h3_frames_model", "diffusion_models", "h3 fl2va", "Video from frames", "Video from the first and the last frame"),
+    ("h3_image_model", "diffusion_models", "h3_image", "Edit (H3 Image)", "Pictures from other pictures, when EDIT uses MiniMax H3 Image")]
 TEXT = [
     ("krea_text", "text_encoders", "qwen3vl_4b fp8", "Generate", "Reads the prompts of GENERATE: the text encoder of its main model"),
-    ("qwen_text", "text_encoders", "qwen3vl_8b", "Edit", "Reads the prompts and pictures of EDIT: the text encoder of its main model"),
-    ("h3_text", "text_encoders", "minimax_h3 nvfp4", "Video", "Reads the prompts and pictures of the video")]
+    ("qwen_text", "text_encoders", "qwen3vl_8b", "Edit (Qwen Image)", "Reads the prompts and pictures of EDIT: the text encoder of its main model"),
+    ("h3_text", "text_encoders", "minimax_h3 nvfp4", "Video, and Edit (H3 Image)", "Reads the prompts and pictures of the video, and of EDIT with H3 Image")]
 VAES = [
     ("krea_vae", "vae", "qwen_image_vae", "Generate", "Turns the work of GENERATE into a picture"),
-    ("qwen_vae", "vae", "qwen_image_2.1_vae", "Edit", "Turns the work of EDIT into a picture"),
+    ("qwen_vae", "vae", "qwen_image_2.1_vae", "Edit (Qwen Image)", "Turns the work of EDIT into a picture"),
     ("h3_video_vae", "vae", "h3_video_vae", "Video, frames", "Turns the work of the video model into frames"),
-    ("h3_audio_vae", "vae", "h3_audio_vae", "Video, sound", "Turns the work of the video model into sound")]
+    ("h3_audio_vae", "vae", "h3_audio_vae", "Video, sound", "Turns the work of the video model into sound"),
+    ("h3_image_vae", "vae", "h3_image_vae", "Edit (H3 Image)", "Turns the work of EDIT with H3 Image into a picture. The one of the video does not work")]
 TOOLS = [
     ("qwen_turbo", "loras", "qwen-image-2.1 turbo 6step", "Turbo of the edits", "LoRA of the turbo switch of the edits"),
     ("h3_reference_turbo", "loras", "h3_ref2v_turbo_8step", "Turbo of the video, references", "LoRA of the test takes made from references"),

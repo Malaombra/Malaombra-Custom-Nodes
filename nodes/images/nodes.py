@@ -5,6 +5,7 @@ The flows are subgraphs of the workflow. Only what ComfyUI has no node for is he
 from __future__ import annotations
 
 import json
+import re
 
 import folder_paths
 from comfy_api.latest import io
@@ -111,7 +112,7 @@ def on_plain(image, mask, colour, margin: float, crop: bool):
     return result, mask
 
 
-FAMILIES = {"generate": "krea", "edit": "qwen"}
+FAMILIES = {"generate": "krea", "edit": "qwen", "edit (H3 Image)": "h3_image"}
 
 
 def family_input():
@@ -266,6 +267,34 @@ class SplitPictures(io.ComfyNode):
         return io.NodeOutput(*pictures, *[None] * (MOST_PICTURES - len(pictures)))
 
 
+H3_STEP = 32  # MiniMax H3 Image makes sizes that are multiples of this
+
+
+def h3_side(pixels: int) -> int:
+    return max(H3_STEP, int(pixels / H3_STEP + 0.5) * H3_STEP)  # the panel shows the same numbers: keep the two alike
+
+
+class ReadForH3(io.ComfyNode):
+    @classmethod
+    def define_schema(cls):
+        return io.Schema(
+            node_id="MalaombraH3ImageText", display_name="Read Text and Pictures (H3 Image)", category=STEPS,
+            description="Gives the request and the selected pictures to MiniMax H3 Image. The names <image1>, <image2>... become those that it knows.",
+            inputs=[
+                io.Clip.Input("clip"), io.Vae.Input("vae", tooltip="The VAE of H3 Image. The one of the video does not work"), Pictures.Input("pictures"),
+                io.String.Input("text", force_input=True), io.Int.Input("width", force_input=True), io.Int.Input("height", force_input=True)],
+            outputs=[io.Conditioning.Output(display_name="positive"), io.Latent.Output(display_name="empty picture")])
+
+    @classmethod
+    def execute(cls, clip, vae, pictures, text, width, height) -> io.NodeOutput:
+        if len(pictures) > MOST_PICTURES:
+            raise ValueError(f"An edit works on up to {MOST_PICTURES} pictures together and {len(pictures)} are selected")
+        prompt = re.sub(r"<image\s*(\d+)>", r"<Picture \1>", text, flags=re.IGNORECASE)
+        return io.NodeOutput(*run_node(
+            "MiniMaxH3ImageConditioning", clip=clip, vae=vae, prompt=prompt, width=h3_side(width), height=h3_side(height),
+            images={f"image_{number}": picture for number, picture in enumerate(pictures, 1)}))
+
+
 class PlainBackground(io.ComfyNode):
     @classmethod
     def define_schema(cls):
@@ -275,8 +304,8 @@ class PlainBackground(io.ComfyNode):
             inputs=[
                 io.Image.Input("image"), io.Mask.Input("mask"),
                 io.String.Input("colour", default="#D8D8D8", tooltip="Plain background colour"),
-                io.Boolean.Input("crop", default=True, tooltip="Cuts the empty space around the person: more of the picture is used"),
-                io.Float.Input("margin", default=0.04, min=0.0, max=0.5, step=0.01),
+                io.Boolean.Input("crop", default=False, tooltip="Cuts the empty space around the subject. Off, the picture keeps its size"),
+                io.Float.Input("margin", default=0.04, min=0.0, max=0.5, step=0.01, tooltip="Only with crop: the space left around the subject"),
                 io.Boolean.Input("transparent", default=False, tooltip="No background at all: a PNG with transparency")],
             outputs=[io.Image.Output(display_name="image"), io.Mask.Output(display_name="mask")])
 
@@ -454,27 +483,42 @@ class LoadSeedvr(io.ComfyNode):
 METHODS = {"faithful (real detail)": "seedvr", "creative (invents detail)": "krea", "instant (nothing redrawn)": "rtx"}
 
 
-class ChooseMethod(io.ComfyNode):
+EDITORS = {"Qwen Image 2.1": "qwen", "MiniMax H3 Image": "h3"}
+
+
+class OneBranch(io.ComfyNode):
+    """A choice between branches that all make a picture. The others do not run, and their models are not opened."""
+
+    NAME = TITLE = FIELD = ""
+    BRANCHES: dict = {}
+
     @classmethod
     def define_schema(cls):
         return io.Schema(
-            node_id="MalaombraEnlargeMethod", display_name="Enlarge Method", category=STEPS,
-            description="Only the branch of the chosen method runs.",
-            inputs=[io.Combo.Input("method", options=list(METHODS), default=next(iter(METHODS))),
-                    *[io.Image.Input(name, optional=True, lazy=True) for name in METHODS.values()]],
+            node_id=cls.NAME, display_name=cls.TITLE, category=STEPS, description=f"Only the branch of the chosen {cls.FIELD} runs.",
+            inputs=[io.Combo.Input(cls.FIELD, options=list(cls.BRANCHES), default=next(iter(cls.BRANCHES))),
+                    *[io.Image.Input(name, optional=True, lazy=True) for name in cls.BRANCHES.values()]],
             outputs=[io.Image.Output(display_name="image")])
 
     @classmethod
-    def check_lazy_status(cls, method, **pictures):
-        name = METHODS[method]
-        return [name] if name in pictures and pictures[name] is None else []
+    def check_lazy_status(cls, **given):
+        name = cls.BRANCHES[given[cls.FIELD]]
+        return [name] if name in given and given[name] is None else []
 
     @classmethod
-    def execute(cls, method, **pictures) -> io.NodeOutput:
-        image = pictures.get(METHODS[method])
-        if image is None:
-            raise ValueError(f"Nothing is connected to '{METHODS[method]}'")
-        return io.NodeOutput(image)
+    def execute(cls, **given) -> io.NodeOutput:
+        name = cls.BRANCHES[given[cls.FIELD]]
+        if given.get(name) is None:
+            raise ValueError(f"Nothing is connected to '{name}'")
+        return io.NodeOutput(given[name])
+
+
+class ChooseMethod(OneBranch):
+    NAME, TITLE, FIELD, BRANCHES = "MalaombraEnlargeMethod", "Enlarge Method", "method", METHODS
+
+
+class ChooseEditor(OneBranch):
+    NAME, TITLE, FIELD, BRANCHES = "MalaombraEditModel", "Model of the Edit", "model", EDITORS
 
 
 MADE = {"generate": "Generated", "edit": "Edited", "join": "Joined", "upscale": "Enlarged", "background": "No background"}
@@ -568,5 +612,5 @@ class StudioResult(io.ComfyNode):
 
 NODE_CLASS_MAPPINGS = {node.define_schema().node_id: node for node in (
     ImageStudio, StudioInput, StudioStart, StudioResult, LoadModel, LoadText, LoadVae, LoadTools, QwenTurboFile, ApplyLoras, EditInstructions, PictureSize,
-    SplitPictures, ReferenceBoard, PlainBackground, EnlargeSize, ResizePicture, RtxEnlarge, LoadSeedvr, FreeMemory, ChooseMethod, FaceCloseUp)}
+    SplitPictures, ReferenceBoard, PlainBackground, EnlargeSize, ResizePicture, RtxEnlarge, LoadSeedvr, FreeMemory, ChooseMethod, ChooseEditor, ReadForH3, FaceCloseUp)}
 NODE_DISPLAY_NAME_MAPPINGS = {name: node.define_schema().display_name for name, node in NODE_CLASS_MAPPINGS.items()}

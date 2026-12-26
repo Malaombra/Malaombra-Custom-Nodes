@@ -336,11 +336,51 @@ class Nodes(unittest.TestCase):
     def test_only_the_chosen_way_to_enlarge_runs(self):
         images = load_nodes("images")
         chosen = next(name for name, branch in images.METHODS.items() if branch == "krea")
-        self.assertEqual(images.ChooseMethod.check_lazy_status(chosen, seedvr=None, krea=None, rtx=None), ["krea"])
-        self.assertEqual(images.ChooseMethod.check_lazy_status(chosen, seedvr=None, krea=1, rtx=None), [])
-        self.assertEqual(images.ChooseMethod.execute(chosen, krea=7).result, (7,))
+        self.assertEqual(images.ChooseMethod.check_lazy_status(method=chosen, seedvr=None, krea=None, rtx=None), ["krea"])
+        self.assertEqual(images.ChooseMethod.check_lazy_status(method=chosen, seedvr=None, krea=1, rtx=None), [])
+        self.assertEqual(images.ChooseMethod.execute(method=chosen, krea=7).result, (7,))
         with self.assertRaisesRegex(ValueError, "Nothing is connected"):
-            images.ChooseMethod.execute(chosen)
+            images.ChooseMethod.execute(method=chosen)
+
+    def test_only_the_chosen_model_of_the_edit_runs(self):
+        images, h3 = load_nodes("images"), "MiniMax H3 Image"
+        self.assertEqual(images.ChooseEditor.define_schema().inputs[0].default, "Qwen Image 2.1")
+        self.assertEqual(images.ChooseEditor.check_lazy_status(model=h3, qwen=None, h3=None), ["h3"])
+        self.assertEqual(images.ChooseEditor.execute(model=h3, h3=7).result, (7,))
+        panel = (Path(__file__).parents[1] / "web" / "image_studio.js").read_text("utf-8")
+        self.assertIn(f'const H3_IMAGE = "{h3}"', panel)
+        self.assertIn(h3, images.EDITORS)
+
+    def test_h3_image_reads_the_pictures_by_its_own_names(self):
+        images, seen = load_nodes("images"), {}
+        images.run_node = lambda name, **given: seen.update(given, node=name) or ("read", "empty")
+        pictures = [torch.zeros(1, 8, 8, 3), torch.ones(1, 8, 8, 3)]
+        result = images.ReadForH3.execute("clip", "vae", pictures, "Put <image2> in <Image 1>.", 1280, 720).result
+        self.assertEqual(result, ("read", "empty"))
+        self.assertEqual((seen["node"], seen["prompt"]), ("MiniMaxH3ImageConditioning", "Put <Picture 2> in <Picture 1>."))
+        self.assertEqual((seen["width"], seen["height"]), (1280, 736))
+        self.assertEqual(list(seen["images"]), ["image_1", "image_2"])
+        self.assertIs(seen["images"]["image_2"], pictures[1])
+        with self.assertRaisesRegex(ValueError, "up to 6 pictures"):
+            images.ReadForH3.execute("clip", "vae", pictures * 4, "x", 1024, 1024)
+
+    def test_h3_image_shares_only_the_text_encoder_of_the_video(self):
+        images, studio = load_nodes("images"), load_nodes("studio")
+        from importlib import import_module
+        families = import_module(f"{images.__name__.rsplit('.', 1)[0]}.malaombra.models").FAMILIES
+        self.assertEqual(families["h3_image"]["clip"], families["h3"]["clip"])
+        fields = {name for kind in (studio.MAIN, studio.TEXT, studio.VAES) for name, *_ in kind}
+        for family in images.FAMILIES.values():
+            self.assertLessEqual({families[family][part] for part in ("unet", "clip", "vae")}, fields)
+
+    def test_removing_the_background_keeps_the_size(self):
+        images = load_nodes("images")
+        defaults = {item.id: item.default for item in images.PlainBackground.define_schema().inputs if hasattr(item, "default")}
+        mask = torch.zeros(1, 64, 96)
+        mask[:, 20:40, 30:50] = 1
+        for transparent in (False, True):
+            picture, _ = images.PlainBackground.execute(torch.rand(1, 64, 96, 3), mask, defaults["colour"], defaults["crop"], defaults["margin"], transparent).result
+            self.assertEqual(picture.shape[1:3], (64, 96))
 
     def test_only_seedvr_files_of_this_pc_are_offered(self):
         images = load_nodes("images")

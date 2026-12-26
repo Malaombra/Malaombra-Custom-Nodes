@@ -38,10 +38,11 @@ They are in three folders: `nodes/studio`, `nodes/images` and `nodes/video`, ove
 - **LoRA List** holds any number of LoRAs for one stage.
 - **Image Studio** is the bench of the pictures: the pictures of the `Input` folder on the left, the results on the right, one at a time or as a grid with selection, right-click menu and keys; a numbered selection goes across both. Its buttons send pictures to five flows (generate, edit, join, enlarge, remove the background), and each button runs only its own flow: a click opens the flow, whose first node shows the pictures going in and starts it; Ctrl + click starts it at once. The presets of EDIT write their text in the prompt, where it can be changed. **To the Image Studio** ends a flow and brings the result back; there is no wire for it, because ComfyUI refuses loops.
 - In the workflow the flows are **subgraphs** made of core nodes and of the small nodes in *Images/Steps*, so every step can be opened, watched and changed. They have the name of their job, not of the model. Turbo is a switch of each flow, not a LoRA of the list. A negative prompt is a switch too: its text appears only when it is on, and the flow then uses the normal steps, because turbo sampling cannot read it.
+- EDIT has a **model** field: Qwen Image 2.1 or MiniMax H3 Image. Only the chosen one is opened and runs. H3 Image always uses its own six steps, without LoRAs, turbo or negative prompt; the names `<image1>`, `<image2>` of the prompt work with both.
 - Picture sizes are pixels of the long side, and the shape gives the other one. **How Much to Enlarge** multiplies a picture (× 2, × 4, × 8) up to 2K or 4K, and leaves alone one that is already there.
 - The pictures are in one folder, `Image Studio`, next to a portable ComfyUI or inside the ComfyUI folder: `Input` (loaded or pasted), `Output` (results) and `Drafts` (results made while the *Drafts* button is on, emptied when ComfyUI starts). Each picture is stored once: saving a draft moves it. *Open folder* shows it. Pictures that older versions kept in `input/malaombra` are moved to `Input` at the first start.
 - A **LoRA List** takes `.safetensors` files dropped on it: they are copied in the LoRA folder and added. The model a LoRA was made for is read from its layers, and a file for another model is refused, before the copy and again when the workflow runs.
-- *Remove background* puts the subject on a plain colour, or, with **transparent** on, makes a PNG without any background. The other flows and the video see a transparent picture on light grey.
+- *Remove background* puts the subject on a plain colour, or, with **transparent** on, makes a PNG without any background. The picture keeps its size, unless **crop** is on. The other flows and the video see a transparent picture on light grey.
 - **Enlarge 2K** and **Enlarge 4K** do it in one click, and **Before / after** compares a result with the picture it was made from. **Blur pictures** hides them on the screen only.
 - A picture copied on the PC that runs ComfyUI is offered for pasting (Windows); Ctrl+V works after a click on the left carousel.
 - **Load SeedVR** offers only the files that are on the PC. Nothing is downloaded.
@@ -52,7 +53,7 @@ They are in three folders: `nodes/studio`, `nodes/images` and `nodes/video`, ove
 - Videos are previews in ComfyUI's temporary folder. *Save* copies one to `output/MiniMax Studio`.
 - MiniMax H3 takes up to 9 reference pictures; the nodes keep up to 4 people in a scene.
 
-Needs ComfyUI 0.49 or later with its MiniMax H3, Qwen Image 2.1, Krea 2 and background removal nodes. The workflow also uses the SetNode and GetNode of KJNodes, ComfyUI-SeedVR2_VideoUpscaler, Conditioning-Rebalance and the turbo sampler of ComicChat. The masked turbo LoRA nodes of ComicChat and NVIDIA RTX Video Super Resolution are used when installed.
+Needs ComfyUI 0.49 or later with its MiniMax H3, MiniMax H3 Image, Qwen Image 2.1, Krea 2 and background removal nodes. The workflow also uses the SetNode and GetNode of KJNodes, ComfyUI-SeedVR2_VideoUpscaler, Conditioning-Rebalance and the turbo sampler of ComicChat. The masked turbo LoRA nodes of ComicChat and NVIDIA RTX Video Super Resolution are used when installed.
 
 Tests: `COMFYUI_PATH=<ComfyUI folder> python tests/test_studio.py` with ComfyUI's Python.
 

@@ -1,6 +1,6 @@
 """The model files of a workflow, loaded when a node needs them.
 
-Krea 2, Qwen Image and MiniMax H3 together do not fit in the memory of a normal PC. Only one family is
+Krea 2, Qwen Image, MiniMax H3 Image and MiniMax H3 together do not fit in the memory of a normal PC. Only one family is
 kept at a time, and only one of the two H3 models. The loaded models belong to the output of the
 last model node: when ComfyUI empties its cache they are freed with it.
 """
@@ -17,6 +17,7 @@ _OPEN = weakref.WeakValueDictionary()  # a file that is still open somewhere is 
 FAMILIES = {
     "krea": {"unet": "krea_model", "clip": "krea_text", "vae": "krea_vae", "clip_type": "krea2"},
     "qwen": {"unet": "qwen_model", "clip": "qwen_text", "vae": "qwen_vae", "clip_type": "qwen_image"},
+    "h3_image": {"unet": "h3_image_model", "clip": "h3_text", "vae": "h3_image_vae", "clip_type": "minimax"},
     "h3": {"clip": "h3_text", "vae": "h3_video_vae", "clip_type": "minimax"},
 }
 
