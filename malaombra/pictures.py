@@ -12,9 +12,9 @@ SHAPES = {
 }
 
 
-def canvas(shape: str, area: int, multiple: int = 32) -> tuple[int, int]:
-    """The largest size with this shape whose area does not exceed `area`."""
-    a, b = SHAPES[shape]
+def canvas(shape, area: int, multiple: int = 32) -> tuple[int, int]:
+    """The largest size with this shape, a name or (width, height), whose area does not exceed `area`."""
+    a, b = SHAPES[shape] if isinstance(shape, str) else shape
     best = None
     ideal = math.sqrt(area * a / b)
     for width in range(max(multiple, int(ideal * 0.85) // multiple * multiple), int(ideal * 1.1) + multiple, multiple):

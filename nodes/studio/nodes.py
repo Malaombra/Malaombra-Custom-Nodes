@@ -1,9 +1,10 @@
-"""Models, LoRAs, the cast and the Director: what every scene of a video shares."""
+"""Models, LoRAs, the reference slots of a scene and the Director."""
 from __future__ import annotations
+
+import json
 
 import folder_paths
 from comfy_api.latest import InputImpl, io
-from comfy_api.latest._io import _DynamicGroup
 
 from .malaombra import cast as casting
 from .malaombra import h3, library, takes
@@ -13,28 +14,31 @@ from .malaombra.pictures import SHAPES
 Models = io.Custom("MALAOMBRA_MODELS")
 Loras = io.Custom("MALAOMBRA_LORAS")
 Take = io.Custom("MALAOMBRA_TAKE")
+References = io.Custom("MALAOMBRA_REFERENCES")
 
 CATEGORY = "Malaombra/Studio"
 
-# field, folder, words that pick the default, tooltip
-FILES = [
-    ("krea_model", "diffusion_models", "krea2_turbo fp8", "Krea 2: pictures from text"),
-    ("krea_text", "text_encoders", "qwen3vl_4b fp8", "Text encoder of Krea 2"),
-    ("krea_vae", "vae", "qwen_image_vae", "VAE of Krea 2"),
-    ("qwen_model", "diffusion_models", "qwen_image_2.1 int8", "Qwen Image 2.1: sheets and pictures from other pictures"),
-    ("qwen_text", "text_encoders", "qwen3vl_8b", "Text encoder of Qwen Image"),
-    ("qwen_vae", "vae", "qwen_image_2.1_vae", "VAE of Qwen Image"),
-    ("qwen_turbo", "loras", "qwen-image-2.1 turbo 6step", "Turbo LoRA of Qwen Image: pictures in 6 steps"),
-    ("h3_reference_model", "diffusion_models", "h3 ref2va", "MiniMax H3 for references and character swap"),
-    ("h3_frames_model", "diffusion_models", "h3 fl2va", "MiniMax H3 for first and last frame"),
-    ("h3_text", "text_encoders", "minimax_h3 nvfp4", "Text encoder of MiniMax H3"),
-    ("h3_video_vae", "vae", "h3_video_vae", "Video VAE of MiniMax H3"),
-    ("h3_audio_vae", "vae", "h3_audio_vae", "Audio VAE of MiniMax H3"),
-    ("h3_reference_turbo", "loras", "h3_ref2v_turbo_8step", "Turbo LoRA of the test takes made from references"),
-    ("h3_frames_turbo", "loras", "h3_fl2v_turbo_8step", "Turbo LoRA of the test takes made from frames"),
-    ("h3_latent_upscaler", "latent_upscale_models", "h3_latent_upscaler", "Enlarges the test take before the final shot"),
-    ("background_removal", "background_removal", "birefnet", "Cuts people out of their background"),
-]
+# field, folder, words that pick the default, label, tooltip
+MAIN = [
+    ("krea_model", "diffusion_models", "krea2_turbo fp8", "Krea 2", "Pictures from text"),
+    ("qwen_model", "diffusion_models", "qwen_image_2.1 int8", "Qwen 2.1", "Pictures from other pictures"),
+    ("h3_reference_model", "diffusion_models", "h3 ref2va", "MiniMax H3, references", "Video from reference pictures, and character swap"),
+    ("h3_frames_model", "diffusion_models", "h3 fl2va", "MiniMax H3, frames", "Video from the first and the last frame")]
+TEXT = [
+    ("krea_text", "text_encoders", "qwen3vl_4b fp8", "Krea 2", "Reads the prompts of Krea 2"),
+    ("qwen_text", "text_encoders", "qwen3vl_8b", "Qwen 2.1", "Reads the prompts and pictures of Qwen Image"),
+    ("h3_text", "text_encoders", "minimax_h3 nvfp4", "MiniMax H3", "Reads the prompts and pictures of the video")]
+VAES = [
+    ("krea_vae", "vae", "qwen_image_vae", "Krea 2", "Turns the work of Krea 2 into a picture"),
+    ("qwen_vae", "vae", "qwen_image_2.1_vae", "Qwen 2.1", "Turns the work of Qwen Image into a picture"),
+    ("h3_video_vae", "vae", "h3_video_vae", "MiniMax H3, video", "Turns the work of MiniMax into frames"),
+    ("h3_audio_vae", "vae", "h3_audio_vae", "MiniMax H3, audio", "Turns the work of MiniMax into sound")]
+TOOLS = [
+    ("qwen_turbo", "loras", "qwen-image-2.1 turbo 6step", "Turbo of Qwen 2.1", "LoRA of the turbo switch of the edits"),
+    ("h3_reference_turbo", "loras", "h3_ref2v_turbo_8step", "Turbo of MiniMax, references", "LoRA of the test takes made from references"),
+    ("h3_frames_turbo", "loras", "h3_fl2v_turbo_8step", "Turbo of MiniMax, frames", "LoRA of the test takes made from frames"),
+    ("h3_latent_upscaler", "latent_upscale_models", "h3_latent_upscaler", "Upscaler of the final shots", "Enlarges the test take before the final shot"),
+    ("background_removal", "background_removal", "birefnet", "Background removal", "Cuts people out of their background")]
 
 
 def pick(files: list, words: str):
@@ -48,21 +52,55 @@ def pick(files: list, words: str):
     return "none"
 
 
-class StudioModels(io.ComfyNode):
-    @classmethod
-    def define_schema(cls):
-        inputs = []
-        for field, folder, words, tooltip in FILES:
-            files = folder_paths.get_filename_list(folder)
-            inputs.append(io.Combo.Input(field, options=["none", *files], default=pick(files, words), tooltip=tooltip))
-        return io.Schema(
-            node_id="MalaombraStudioModels", display_name="Studio Models", category=CATEGORY,
-            description="The files of every model of the studio. Each one is loaded only when a node needs it.",
-            inputs=inputs, outputs=[Models.Output(display_name="models")])
+class ModelFiles(io.ComfyNode):
+    """One kind of model file. The nodes are chained and the last one carries all the choices."""
+
+    NAME = TITLE = ABOUT = ""
+    FIELDS: list = []
 
     @classmethod
-    def execute(cls, **files) -> io.NodeOutput:
-        return io.NodeOutput(ModelStore(files))
+    def define_schema(cls):
+        inputs = [Models.Input("more", optional=True, tooltip="The model node before this one")]
+        for field, folder, words, label, tooltip in cls.FIELDS:
+            files = folder_paths.get_filename_list(folder)
+            inputs.append(io.Combo.Input(field, display_name=label, options=["none", *files], default=pick(files, words), tooltip=tooltip))
+        return io.Schema(
+            node_id=cls.NAME, display_name=cls.TITLE, category=CATEGORY, inputs=inputs,
+            description=f"{cls.ABOUT} Each file is loaded only when a node needs it.", outputs=[Models.Output(display_name="models")])
+
+    @classmethod
+    def execute(cls, more=None, **files) -> io.NodeOutput:
+        return io.NodeOutput(ModelStore({**(more.files if more is not None else {}), **files}))
+
+
+class StudioModels(ModelFiles):
+    NAME, TITLE, FIELDS = "MalaombraStudioModels", "Main Models", MAIN
+    ABOUT = "The models that make pictures and video."
+
+
+class StudioTextEncoders(ModelFiles):
+    NAME, TITLE, FIELDS = "MalaombraStudioTextEncoders", "Text Encoders", TEXT
+    ABOUT = "The models that read the prompts, one for each main model."
+
+
+class StudioVaes(ModelFiles):
+    NAME, TITLE, FIELDS = "MalaombraStudioVaes", "VAE", VAES
+    ABOUT = "The decoders, one for each main model."
+
+
+class StudioTools(ModelFiles):
+    NAME, TITLE, FIELDS = "MalaombraStudioTools", "Turbo and Tools", TOOLS
+    ABOUT = "The turbo LoRAs behind the turbo switches, and the small models of the tools."
+
+
+def read_loras(rows: str, installed: list) -> list[tuple[str, float]]:
+    """The active LoRAs of a list, in order. A file that is gone is an error: the result would silently change."""
+    chosen = [(str(row["name"]), float(row.get("strength", 1.0))) for row in json.loads(rows or "[]")
+              if row.get("name") and row.get("enabled", True) and float(row.get("strength", 1.0))]
+    gone = next((name for name, _ in chosen if name not in installed), None)
+    if gone:
+        raise ValueError(f"The LoRA '{gone}' is no longer installed: remove it from the list or switch it off")
+    return chosen
 
 
 class StudioLoras(io.ComfyNode):
@@ -73,79 +111,28 @@ class StudioLoras(io.ComfyNode):
             description="Any number of LoRAs for one stage. Choose LoRAs made for the model of that stage. The turbo LoRAs of the test takes are not added here.",
             inputs=[
                 Loras.Input("more", optional=True, tooltip="Another list, applied before this one"),
-                _DynamicGroup.Input("loras", min=0, max=20, group_name="LoRA", template=[
-                    io.Combo.Input("lora_name", options=folder_paths.get_filename_list("loras")),
-                    io.Float.Input("strength", default=1.0, min=-5.0, max=5.0, step=0.05),
-                    io.Boolean.Input("enabled", default=True),
-                ])],
+                io.String.Input("rows", default="[]", advanced=True, tooltip="The list, as the panel writes it: name, strength and enabled of each LoRA")],
             outputs=[Loras.Output(display_name="loras")])
 
     @classmethod
-    def execute(cls, loras=None, more=None) -> io.NodeOutput:
-        rows = [(row["lora_name"], float(row["strength"])) for row in loras or []
-                if row.get("lora_name") and row.get("enabled") and row.get("strength")]
-        return io.NodeOutput([*(more or []), *rows])
+    def execute(cls, rows="[]", more=None) -> io.NodeOutput:
+        return io.NodeOutput([*(more or []), *read_loras(rows, folder_paths.get_filename_list("loras"))])
 
 
-class StudioCharacter(io.ComfyNode):
+class SceneReferences(io.ComfyNode):
     @classmethod
     def define_schema(cls):
         return io.Schema(
-            node_id="MalaombraStudioCharacter", display_name="Character", category=CATEGORY, is_output_node=True,
-            description="Puts one person in the cast of the Director, or updates the person with the same name. Every picture takes one of the 9 places of MiniMax H3.",
-            inputs=[
-                io.String.Input("name", default="Anna", tooltip="Write @name in the prompt of a scene to call this person"),
-                io.String.Input("description", default="", multiline=True, tooltip="A few words: hair, clothes, age. English works best."),
-                io.Image.Input("sheet", tooltip="Character sheet: body and clothes, on a plain background"),
-                io.Image.Input("face", optional=True, tooltip="Close-up of the face. Keeps the likeness, takes one more place."),
-                io.Audio.Input("voice", optional=True, tooltip="A few seconds of this person's voice")],
-            outputs=[])
+            node_id="MalaombraSceneReferences", display_name="Scene References", category=CATEGORY,
+            description="The nine reference pictures of one scene, and its first and last frame. The Image Studio fills them. Write @1, @2... in the prompt to name them.",
+            inputs=[io.String.Input("slots", default="{}", advanced=True, tooltip="The slots, as the panel writes them")],
+            outputs=[References.Output(display_name="references"), io.Image.Output(display_name="first_frame"), io.Image.Output(display_name="last_frame")])
 
     @classmethod
-    def execute(cls, name, description, sheet, face=None, voice=None) -> io.NodeOutput:
-        if not casting.mention_name(name):
-            raise ValueError("Give the character a name")
-        return io.NodeOutput(ui={"malaombra_person": [{
-            "name": name.strip(), "description": description.strip(), "sheet": library.keep_picture(sheet),
-            "face": None if face is None else library.keep_picture(face),
-            "voice": None if voice is None else library.keep_sound(voice)}]})
-
-
-class StudioPlace(io.ComfyNode):
-    @classmethod
-    def define_schema(cls):
-        return io.Schema(
-            node_id="MalaombraStudioPlace", display_name="Place", category=CATEGORY, is_output_node=True,
-            description="Puts one place in the Director, or updates the place with the same name. Its picture takes one of the 9 places of MiniMax H3.",
-            inputs=[
-                io.String.Input("name", default="Workshop", tooltip="Write @name in the prompt of a scene to use this place"),
-                io.String.Input("description", default="", multiline=True, tooltip="A few words: objects, light, materials"),
-                io.Image.Input("image")],
-            outputs=[])
-
-    @classmethod
-    def execute(cls, name, description, image) -> io.NodeOutput:
-        if not casting.mention_name(name):
-            raise ValueError("Give the place a name")
-        return io.NodeOutput(ui={"malaombra_place": [{
-            "name": name.strip(), "description": description.strip(), "image": library.keep_picture(image)}]})
-
-
-class CastPicture(io.ComfyNode):
-    @classmethod
-    def define_schema(cls):
-        return io.Schema(
-            node_id="MalaombraCastPicture", display_name="Picture from the Cast", category=CATEGORY,
-            description="A picture of a person or a place that is already in the Director, to use it in another picture.",
-            inputs=[
-                io.String.Input("name", default="Anna", tooltip="Name of the person or place, as in the Director"),
-                io.Combo.Input("kind", options=["character sheet", "face close-up", "place picture"], default="character sheet"),
-                io.String.Input("studio", default="", advanced=True, tooltip="Filled by the Director when the node runs")],
-            outputs=[io.Image.Output(display_name="image")])
-
-    @classmethod
-    def execute(cls, name, kind, studio="") -> io.NodeOutput:
-        return io.NodeOutput(library.find(library.read(studio), name, kind))
+    def execute(cls, slots="{}") -> io.NodeOutput:
+        data = json.loads(slots or "{}")
+        frame = lambda key, name: library.kept_picture(data[key]["file"], name) if (data.get(key) or {}).get("file") else None
+        return io.NodeOutput(casting.read_slots(data, library.kept_picture), frame("first", "the first frame"), frame("last", "the last frame"))
 
 
 class StudioDirector(io.ComfyNode):
@@ -153,7 +140,7 @@ class StudioDirector(io.ComfyNode):
     def define_schema(cls):
         return io.Schema(
             node_id="MalaombraStudioDirector", display_name="Director", category=CATEGORY, is_output_node=True,
-            description="The whole video: its cast, its places, the look of every scene, the timeline and the finished film.",
+            description="The whole video: the look of every scene, the timeline and the finished film.",
             inputs=[
                 Take.Input("take", optional=True, lazy=True, tooltip="From the Shot node. Its takes reach the timeline by themselves."),
                 io.Audio.Input("music", optional=True, tooltip="Music under the whole film"),
@@ -162,17 +149,14 @@ class StudioDirector(io.ComfyNode):
                 io.String.Input("style", default="Live-action photograph, realistic, natural light.", multiline=True,
                                 tooltip="Look of every scene"),
                 io.String.Input("sound", default="Natural sound of the scene, no music.", multiline=True, tooltip="Sound of every scene"),
-                io.Combo.Input("merge", options=casting.MERGES, default=casting.MERGE_NONE,
-                               tooltip="Puts more people in one picture: fewer pictures make a lighter generation"),
                 io.Combo.Input("test_size", options=list(h3.TEST_AREAS), default="normal (0.5 MP)", tooltip="Size of the test takes"),
                 io.Combo.Input("output", options=list(takes.OUTPUT_HEIGHTS), default="1080p", tooltip="Size of the final shots"),
                 io.Int.Input("final_steps", default=8, min=1, max=50, tooltip="Steps of the final shot, without the turbo LoRA"),
                 io.Float.Input("final_strength", default=0.25, min=0.05, max=1.0, step=0.05,
                                tooltip="How much the final shot redraws the test take. Low: same take. High: more detail, but it can change."),
                 io.Float.Input("music_volume", default=0.3, min=0.0, max=2.0, step=0.05),
-                io.String.Input("board_colour", default="#D8D8D8", advanced=True, tooltip="Background of the merged pictures"),
                 io.Int.Input("crf", default=14, min=0, max=35, advanced=True, tooltip="Film: lower keeps more detail and makes a larger file"),
-                io.String.Input("state", default="", advanced=True, tooltip="Cast, places and scenes of this video. The panel keeps it."),
+                io.String.Input("state", default="", advanced=True, tooltip="The scenes of this video. The panel keeps it."),
             ],
             outputs=[io.Video.Output(display_name="film")])
 
@@ -183,7 +167,7 @@ class StudioDirector(io.ComfyNode):
     @classmethod
     def execute(cls, title, music_volume, crf, state, music=None, **look) -> io.NodeOutput:
         ready = []
-        for number, scene in enumerate(library.read(state or '{"cast": []}').get("scenes") or [], 1):
+        for number, scene in enumerate(json.loads(state or "{}").get("scenes") or [], 1):
             if not scene.get("enabled", True):
                 continue
             take = h3.stored_take((scene.get("take") or {}).get("key"))
@@ -201,7 +185,7 @@ class StudioDirector(io.ComfyNode):
 
 
 NODE_CLASS_MAPPINGS = {node.define_schema().node_id: node for node in (
-    StudioModels, StudioLoras, StudioCharacter, StudioPlace, CastPicture, StudioDirector)}
+    StudioModels, StudioTextEncoders, StudioVaes, StudioTools, StudioLoras, SceneReferences, StudioDirector)}
 NODE_DISPLAY_NAME_MAPPINGS = {name: node.define_schema().display_name for name, node in NODE_CLASS_MAPPINGS.items()}
 
 from .malaombra.routes import register  # noqa: E402

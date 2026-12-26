@@ -34,17 +34,19 @@
 Nodes for making a video with MiniMax H3 from one workflow: people, places, scenes and the finished film.
 They are in three folders: `nodes/studio`, `nodes/images` and `nodes/video`, over the shared code in `malaombra/`.
 
-- **Studio Models** names every model file once. Each model is loaded only when a node needs it, and only one family (Krea 2, Qwen Image, MiniMax H3) stays in memory.
+- **Main Models**, **Text Encoders**, **VAE** and **Turbo and Tools** name every model file once, one field for each model. They are chained, and each file is loaded only when a node needs it.
 - **LoRA List** holds any number of LoRAs for one stage.
-- **Text to Image (Krea 2)**, **Picture from Pictures (Qwen 2.1)** (character sheets, empty places, first frames, free edits), **Remove Background**, **Face Close-up**, **Join Pictures** (several pictures in one), **Enlarge Picture** and **Approved Picture** (shows a result; *Lock* keeps it so the nodes before it stop running).
-- **Character** and **Place** put a person or a place in the Director. One group of nodes makes all of them, one at a time.
+- **Image Studio** is the bench of the pictures: your pictures on the left, the results on the right, a numbered selection across both. Its buttons send pictures to five flows (generate, edit, join, enlarge, remove the background), each with its own switch. **To the Image Studio** ends a flow and brings the result back; there is no wire for it, because ComfyUI refuses loops.
+- In the workflow the flows are **subgraphs** made of core nodes and of the small nodes in *Images/Steps*, so every step can be opened, watched and changed. Turbo is a switch of each flow, not a LoRA of the list.
+- **Load SeedVR** offers only the files that are on the PC. Nothing is downloaded.
+- **Scene References** holds the nine reference pictures of one scene, and its first and last frame. The Image Studio fills them; the prompt names them `@1` to `@9`, or by the name written under a picture.
 - **Shot** makes the scene chosen in the timeline: references to video, references + first frame, image to video, first and last frame, or character swap in an existing video. A scene can start from the last frame of the scene before it or continue it without a cut. Scenes longer than 15 seconds are made of clips joined without cuts.
 - A scene is first a **test take** (small, turbo LoRA, 8 steps) and then a **final shot**: the same take enlarged and redrawn without the turbo LoRA, so the final keeps what the test showed.
-- **Director** keeps the cast, the places and the timeline. Choosing a scene puts back in the nodes everything it was made with. It joins the scenes into the film.
-- Videos are previews in ComfyUI's temporary folder. *Save* copies one to `output/MiniMax Studio`.
-- MiniMax H3 takes up to 9 reference pictures and 3 sounds; the nodes keep up to 4 people in a scene.
+- **Director** keeps the look and the timeline. Choosing a scene puts back in the nodes everything it was made with, its references included. It joins the scenes into the film.
+- Pictures and videos are previews in ComfyUI's temporary folder. *Save* copies one to `output/MiniMax Studio`; a picture assigned to a slot is kept in `input/malaombra`.
+- MiniMax H3 takes up to 9 reference pictures; the nodes keep up to 4 people in a scene.
 
-Needs ComfyUI 0.49 or later with its MiniMax H3, Qwen Image 2.1, Krea 2 and background removal nodes. The masked turbo LoRA nodes of ComicChat and NVIDIA RTX Video Super Resolution are used when installed.
+Needs ComfyUI 0.49 or later with its MiniMax H3, Qwen Image 2.1, Krea 2 and background removal nodes. The workflow also uses the SetNode and GetNode of KJNodes, ComfyUI-SeedVR2_VideoUpscaler, Conditioning-Rebalance and the turbo sampler of ComicChat. The masked turbo LoRA nodes of ComicChat and NVIDIA RTX Video Super Resolution are used when installed.
 
 Tests: `COMFYUI_PATH=<ComfyUI folder> python tests/test_studio.py` with ComfyUI's Python.
 

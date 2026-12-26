@@ -1,6 +1,6 @@
-"""Who and what a shot shows: the reference pictures and voices, in order, and the prompt that names them.
+"""Who and what a shot shows: the nine reference slots of a scene, and the prompt that names them.
 
-No model and no tensor work here except the boards, so the rules can be tested on their own.
+No model and no tensor work here, so the rules can be tested on their own.
 """
 from __future__ import annotations
 
@@ -8,13 +8,9 @@ import re
 
 MAX_CHARACTERS = 4
 MAX_PICTURES = 9
-MAX_AUDIOS = 3
+PEOPLE_SLOTS, PLACE_SLOT, STYLE_SLOT = range(1, 5), 5, 6  # 7, 8 and 9 are free
 
-MERGE_NONE, MERGE_PAIRS, MERGE_SHEETS, MERGE_ALL = (
-    "one picture each", "sheets in pairs", "all sheets in one", "everything in one")
-MERGES = [MERGE_NONE, MERGE_PAIRS, MERGE_SHEETS, MERGE_ALL]
-
-MENTION = re.compile(r"@([^\W\d_][\w-]*|\d+)")
+MENTION = re.compile(r"@([^\W\d_][\w-]*|\d+[a-d]?\b)")
 PARTS = re.compile(r"(?m)^\s*---+\s*$")
 
 
@@ -30,91 +26,82 @@ def split_parts(text: str, count: int) -> list[str]:
     return parts + [parts[-1]] * (count - len(parts))
 
 
-def names_of(item: dict) -> set:
-    return {mention_name(item["name"])} | ({str(item["number"])} if "number" in item else set())
+def read_slots(slots: dict, load) -> list[dict]:
+    """The filled slots in order. Their order is also the number the model gives to each picture.
+
+    A joined picture shows several people: they become 1a, 1b... and take the names written with commas.
+    """
+    found, people = [], 0
+    for number in range(1, MAX_PICTURES + 1):
+        slot = slots.get(str(number)) or {}
+        if not slot.get("file"):
+            continue
+        item = {"slot": number, "image": load(slot["file"], f"slot {number}"), "note": str(slot.get("note") or "").strip()}
+        names = [name.strip() for name in str(slot.get("name") or "").split(",") if name.strip()]
+        if number in PEOPLE_SLOTS:
+            count = max(int(slot.get("parts") or 1), len(names))
+            spots = spots_of(count, slot.get("layout"))
+            item["kind"] = "person"
+            item["people"] = [{"tag": f"{number}{chr(97 + i) if count > 1 else ''}", "spot": spots[i],
+                               "name": names[i] if i < len(names) else f"Character {number}{chr(97 + i) if count > 1 else ''}"}
+                              for i in range(count)]
+            people += count
+        elif number == PLACE_SLOT:
+            item.update(kind="place", name=names[0] if names else "Background")
+        elif number == STYLE_SLOT:
+            item["kind"] = "style"
+        elif slot.get("face_of"):
+            item.update(kind="face", of=str(slot["face_of"]))
+        else:
+            item.update(kind="free", name=names[0] if names else "")
+        found.append(item)
+    if people > MAX_CHARACTERS:
+        raise ValueError(f"MiniMax H3 keeps up to {MAX_CHARACTERS} people in one scene and these slots show {people}")
+    return found
 
 
-def chosen(project: dict, text: str):
-    """Characters and places of one shot: those named with @. Without names, everyone in the first place."""
-    characters, places = project["characters"], project.get("places") or []
-    wanted = {found.lower() for found in MENTION.findall(text)}
-    unknown = wanted - set().union(*(names_of(item) for item in [*characters, *places]))
-    if unknown:
-        known = ", ".join("@" + mention_name(item["name"]) for item in [*characters, *places]) or "none"
-        raise ValueError(f"The prompt names @{sorted(unknown)[0]}, which is not in the cast of the Director. Available: {known}")
-    cast = [c for c in characters if names_of(c) & wanted]
-    scenes = [p for p in places if names_of(p) & wanted]
-    cast = cast or ([] if scenes and wanted else list(characters))
-    if len(cast) > MAX_CHARACTERS:
-        raise ValueError(f"MiniMax H3 keeps up to {MAX_CHARACTERS} people in one shot and this one has {len(cast)}: "
-                         "name those of this shot with @ in the prompt")
-    return cast, scenes or places[:1]
-
-
-def spots_of(count: int, column: bool) -> list[str]:
+def spots_of(count: int, layout) -> list[str]:
+    """Where each person is in a joined picture."""
     if count == 1:
         return [""]
-    if count == 2:
-        return ["at the top", "at the bottom"] if column else ["on the left", "on the right"]
+    if count == 2 and layout != "grid":
+        return ["at the top", "at the bottom"] if layout == "column" else ["on the left", "on the right"]
     ordinals = ["first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth"]
-    side = "from the top" if column else "from the left"
-    return [f"{ordinals[i]} {side}" for i in range(count)]
+    side = {"column": "from the top", "grid": "from left to right and from top to bottom"}.get(layout, "from the left")
+    return [f"{ordinals[min(i, 8)]} {side}" for i in range(count)]
 
 
-def arrange(project: dict, cast: list, scenes: list, extra=None, join=None):
-    """Pictures in the order the model numbers them, and where each character is in them."""
-    merge = project.get("merge", MERGE_NONE)
-    pictures, where = [], {id(c): [] for c in cast}
-
-    def put(entries):
-        """entries: (character, kind, image) that share one picture"""
-        images = [image for _, _, image in entries]
-        column = sum(image.shape[2] / image.shape[1] for image in images) / len(images) > 1
-        pictures.append(images[0] if len(images) == 1 else join(images, "column" if column else "row"))
-        for (character, kind, _), spot in zip(entries, spots_of(len(entries), column)):
-            where[id(character)].append((len(pictures), kind, spot))
-
-    sheets = [(c, "sheet", c["sheet"]) for c in cast if c.get("sheet") is not None]
-    faces = [(c, "face", c["face"]) for c in cast if c.get("face") is not None]
-    if merge == MERGE_ALL and sheets + faces:
-        put(sheets + faces)
-    elif merge == MERGE_SHEETS:
-        if sheets:
-            put(sheets)
-        for face in faces:
-            put([face])
-    elif merge == MERGE_PAIRS:
-        for i in range(0, len(sheets), 2):
-            put(sheets[i:i + 2])
-        for face in faces:
-            put([face])
-    else:
-        for c in cast:
-            for entry in sheets + faces:
-                if entry[0] is c:
-                    put([entry])
-    for scene in scenes:
-        if scene.get("image") is not None:
-            pictures.append(scene["image"])
-            where[id(scene)] = len(pictures)
-    extra_picture = None
-    if extra is not None:
-        pictures.append(extra)
-        extra_picture = len(pictures)
-    if len(pictures) > MAX_PICTURES:
-        raise ValueError(
-            f"This shot needs {len(pictures)} reference pictures and MiniMax H3 takes {MAX_PICTURES}. "
-            "Merge the sheets in the Director, or name fewer characters with @ in the prompt")
-    return pictures, where, extra_picture
+def labels(references: list) -> dict:
+    """What the model reads in place of every @name and @number."""
+    table, subject = {}, 0
+    for picture, item in enumerate(references, 1):
+        if item["kind"] == "person":
+            mine = []
+            for person in item["people"]:
+                subject += 1
+                mine.append(f"<Subject {subject}>")
+                table[person["tag"]] = table[mention_name(person["name"])] = mine[-1]
+            table[str(item["slot"])] = " and ".join(mine)
+        elif item["kind"] == "place":
+            subject += 1
+            table[str(item["slot"])] = table[mention_name(item["name"])] = f"<Subject {subject}>"
+        else:
+            table[str(item["slot"])] = f"<Picture {picture}>"
+            if item.get("name"):
+                table[mention_name(item["name"])] = f"<Picture {picture}>"
+    return table
 
 
-def voices(cast: list, extra=None):
-    audios = [(c, c["voice"]) for c in cast if c.get("voice") is not None]
-    if extra is not None:
-        audios.append((None, extra))
-    if len(audios) > MAX_AUDIOS:
-        raise ValueError(f"This shot needs {len(audios)} reference sounds and MiniMax H3 takes {MAX_AUDIOS}")
-    return audios
+def check_names(references: list, text: str):
+    table = labels(references)
+    unknown = next((name for name in MENTION.findall(text) if name.lower() not in table), None)
+    if unknown:
+        known = " ".join("@" + name for name in table) or "none"
+        raise ValueError(f"The prompt names @{unknown}, which is not in the reference slots of this scene. Available: {known}")
+
+
+def replace_names(text: str, table: dict) -> str:
+    return MENTION.sub(lambda found: table.get(found[1].lower(), found[0]), text)
 
 
 def clean(text: str) -> str:
@@ -122,43 +109,46 @@ def clean(text: str) -> str:
     return text if not text or text[-1] in ".!?" or text.endswith("</d>") else text + "."
 
 
-def replace_names(text: str, items: list, label) -> str:
-    """@names become what the model reads."""
-    table = {name: label(item) for item in items for name in names_of(item)}
-    return MENTION.sub(lambda found: table.get(found[1].lower(), found[0]), text)
-
-
-def reference_prompt(project: dict, text: str, cast: list, scenes: list, where, extra_picture,
-                     audios=(), extra_note: str = "", swap: bool = False, starts_from_frame: bool = False) -> str:
-    subjects = {id(item): f"<Subject {n}>" for n, item in enumerate([*cast, *scenes], 1)}
-    text = replace_names(text, [*cast, *scenes], lambda item: subjects[id(item)])
+def reference_prompt(project: dict, text: str, references: list, sound: bool = False, swap: bool = False,
+                     starts_from_frame: bool = False) -> str:
+    table = labels(references)
+    named = lambda words: replace_names(words, table)
+    text = named(text)
     if "subject_definitions:" in text:
         return text  # a complete prompt is not touched, apart from the names
-    # In a swap the sound of the source video is <Audio 1>.
-    first_audio = 2 if swap else 1
+    faces = {}
+    for picture, item in enumerate(references, 1):
+        if item["kind"] == "face":
+            faces.setdefault(item["of"], []).append(picture)
     definitions, kept = [], []
-    for c in cast:
-        spots = []
-        for picture, kind, spot in where[id(c)]:
-            position = f" {spot}" if spot else ""
-            spots.append(f"the person{position} in <Picture {picture}>" if kind == "sheet"
-                         else f"the face close-up{position} in <Picture {picture}>")
-        shown = " and ".join(spots)
-        line = f"{subjects[id(c)]} is {c['name']}" + (f", {shown}, one single person" if spots else "")
-        if c.get("description"):
-            line += f": {c['description'].strip().rstrip('.')}"
-        definitions.append(line + ".")
-        kept.append(f"{subjects[id(c)]}: fully_preserved - the same face, hair, body and clothes in every frame, never mixed with another person.")
-    for scene in scenes:
-        shown = f", shown in <Picture {where[id(scene)]}>" if id(scene) in where else ""
-        detail = f": {scene['description'].strip().rstrip('.')}" if scene.get("description") else ""
-        definitions.append(f"{subjects[id(scene)]} is the place {scene['name']}{shown}{detail}.")
-        kept.append(f"{subjects[id(scene)]}: fully_preserved - the same place and light, shown as one single view, never a grid.")
-    if extra_picture:
-        kept.append(f"<Picture {extra_picture}>: {clean(extra_note) or 'used as described in the shot.'}")
-    for n, (c, _) in enumerate(audios, first_audio):
-        kept.append(f"<Audio {n}>: the voice of {subjects[id(c)]}." if c is not None else f"<Audio {n}>: used as the sound of the shot.")
-    if any(where.values()):
+    for picture, item in enumerate(references, 1):
+        note = named(item["note"]).rstrip(".")
+        if item["kind"] == "person":
+            alone = len(item["people"]) == 1
+            for person in item["people"]:
+                spot = f" {person['spot']}" if person["spot"] else ""
+                shown = [f"the person{spot} in <Picture {picture}>"]
+                close = {*faces.get(person["tag"], []), *(faces.get(str(item["slot"]), []) if alone else [])}
+                shown += [f"the face close-up in <Picture {face}>" for face in sorted(close)]
+                definitions.append(f"{table[person['tag']]} is {person['name']}, {' and '.join(shown)}, one single person"
+                                   + (f": {note}." if note and alone else "."))
+                kept.append(f"{table[person['tag']]}: fully_preserved - the same face, hair, body and clothes in every frame, never mixed with another person.")
+            if note and not alone:
+                definitions.append(f"<Picture {picture}> shows: {note}.")
+        elif item["kind"] == "place":
+            subject = table[str(item["slot"])]
+            definitions.append(f"{subject} is the place {item['name']}, shown in <Picture {picture}>" + (f": {note}." if note else "."))
+            kept.append(f"{subject}: fully_preserved - the same place and light, shown as one single view, never a grid.")
+        elif item["kind"] == "style":
+            kept.append(f"<Picture {picture}>: gives only the artistic style, which is its colors, light, lines and rendering"
+                        + (f" ({note})" if note else "") + ". Its people, objects and place never appear in the video.")
+        elif item["kind"] == "face" and item["of"] not in table:
+            kept.append(f"<Picture {picture}>: the face of a person of the scene.")
+        elif item["kind"] == "free":
+            kept.append(f"<Picture {picture}>: {note or item.get('name') or 'used as described in the shot'}.")
+    if sound:
+        kept.append("<Audio 1>: used as the sound of the shot.")
+    if any(item["kind"] in ("person", "place") for item in references):
         kept.append("The reference pictures give only the look of people and places: their plain backgrounds and their layout never appear in the video.")
     task = "[keyframe completion + reference generation] The video starts from the given first frame." if starts_from_frame else "[reference generation]"
     if swap:
@@ -179,9 +169,27 @@ def reference_prompt(project: dict, text: str, cast: list, scenes: list, where, 
     return "\n\n".join(f"{name}:\n{body}" for name, body in sections)
 
 
-def frame_prompt(project: dict, text: str, first: bool, last: bool) -> str:
+WANTS_CUTS = re.compile(r"\b(cuts?|new angle|reverse angle|shot \d|taglio|stacco)\b", re.IGNORECASE)
+
+
+def one_take(text: str, goes_on: bool) -> str:
+    """Text of one clip of a long or continued scene: left alone, the model likes to cut to a new view."""
+    if "subject_definitions:" in text or WANTS_CUTS.search(text):
+        return text
+    if not goes_on:
+        return f"One single continuous take without any cut, with slow and natural movements. {text.strip()}"
+    return ("One single continuous take without any cut: the same place, camera position, framing and light as in its "
+            f"first second, and the movement already in progress goes on. {text.strip()}")
+
+
+def frame_prompt(project: dict, text: str, references: list, first: bool, last: bool) -> str:
     """Prompt of a shot made from its own frames, without reference pictures."""
-    text = replace_names(text, [*project["characters"], *(project.get("places") or [])], lambda item: item["name"])
+    names = {}
+    for item in references:
+        for person in item.get("people") or ([item] if item.get("name") else []):
+            for key in (person.get("tag"), str(item["slot"]), mention_name(person["name"])):
+                names[key] = person["name"]
+    text = replace_names(text, names)
     start = " and ".join(part for part, used in (("starts from the given first frame", first), ("ends on the given last frame", last)) if used)
     parts = [f"The video {start}." if start else "", clean(project.get("style", "")), clean(text), clean(project.get("sound", ""))]
     return " ".join(part for part in parts if part)

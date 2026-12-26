@@ -1,22 +1,30 @@
-"""Pictures for the video: from text, from other pictures, cut out, enlarged, joined and approved."""
+"""The Image Studio and the steps of the flows it starts: make, edit, join, enlarge, remove the background.
+
+The flows are subgraphs of the workflow. Only what ComfyUI has no node for is here; every other step is a core node.
+"""
 from __future__ import annotations
 
-from pathlib import Path
+import json
 
 import folder_paths
 from comfy_api.latest import io
+from comfy_execution.graph_utils import ExecutionBlocker
 
-from .malaombra import takes
-from .malaombra.bridge import has_node, run_node
-from .malaombra.models import apply_loras, release_text
+from .malaombra import library, takes
+from .malaombra.bridge import run_node
+from .malaombra.models import apply_loras
 from .malaombra.pictures import SHAPES, board, canvas, crop_square, head_box, parse_colour, plain, resize, subject_box
 
 Models = io.Custom("MALAOMBRA_MODELS")
 Loras = io.Custom("MALAOMBRA_LORAS")
+Pictures = io.Custom("MALAOMBRA_PICTURES")
+BackgroundRemoval = io.Custom("BACKGROUND_REMOVAL")
+Seedvr = io.Custom("SEEDVR2_DIT")
 
 CATEGORY = "Malaombra/Images"
+STEPS = f"{CATEGORY}/Steps"
 AREAS = {"draft (0.5 MP)": 512 * 1024, "normal (1 MP)": 1024 * 1024, "large (2 MP)": 1792 * 1152}
-KREA_WEIGHTS = "1.0,1.0,1.0,1.0,1.0,1.0,1.0,2.5,5.0,1.1,4.0,1.0"
+AUTO, CUSTOM = "automatic", "width × height"
 
 TASKS = {
     "character sheet": (
@@ -46,13 +54,19 @@ TASKS = {
         "hair and clothes of each person. Only one single view of the place is shown. Realistic scale and contact shadows."),
     "free edit": "",
 }
+WIDE_TASKS = ("character sheet", "place, four angles", "place, one view", "scene with the input pictures")
 
 
-def cut_out(models, image, colour, margin: float, crop: bool):
-    """The person over a plain colour. Returns the picture and the outline."""
+def picture_size(shape, size, width, height, automatic=(1, 1)) -> tuple[int, int]:
+    if shape == CUSTOM:
+        return width // 16 * 16, height // 16 * 16
+    return canvas(automatic if shape == AUTO else shape, AREAS[size])
+
+
+def on_plain(image, mask, colour, margin: float, crop: bool):
+    """What the mask keeps, over a plain colour. Returns the picture and the outline."""
     import torch
 
-    mask = run_node("RemoveBackground", bg_removal_model=models.background(), image=image[..., :3])[0]
     mask = mask.reshape(image.shape[0], *mask.shape[-2:]).to(image)
     if mask.shape[1:] != image.shape[1:3]:
         mask = torch.nn.functional.interpolate(mask[:, None], size=image.shape[1:3], mode="bilinear")[:, 0]
@@ -70,104 +84,176 @@ def cut_out(models, image, colour, margin: float, crop: bool):
     return result, mask
 
 
-class TextToImage(io.ComfyNode):
+FAMILIES = {"Krea 2": "krea", "Qwen 2.1": "qwen"}
+
+
+def family_input():
+    return io.Combo.Input("family", options=list(FAMILIES), default="Krea 2", tooltip="Its files are chosen in the model nodes")
+
+
+class LoadModel(io.ComfyNode):
     @classmethod
     def define_schema(cls):
         return io.Schema(
-            node_id="MalaombraTextToImage", display_name="Text to Image (Krea 2)", category=CATEGORY,
-            description="Invents a person, a place or an object from words. Krea 2 does not read pictures.",
-            inputs=[
-                Models.Input("models"), Loras.Input("loras", optional=True, tooltip="LoRAs made for Krea 2"),
-                io.String.Input("prompt", multiline=True, default=""),
-                io.Combo.Input("shape", options=list(SHAPES), default="1:1 square"),
-                io.Combo.Input("size", options=list(AREAS), default="normal (1 MP)"),
-                io.Int.Input("seed", default=1, min=0, max=0xffffffff, control_after_generate=False),
-                io.Int.Input("steps", default=12, min=1, max=60)],
-            outputs=[io.Image.Output(display_name="image")])
+            node_id="MalaombraLoadModel", display_name="Load Main Model", category=STEPS,
+            description="Opens the main model chosen in the model nodes.",
+            inputs=[Models.Input("models"), family_input()], outputs=[io.Model.Output(display_name="model")])
 
     @classmethod
-    def execute(cls, models, prompt, shape, size, seed, steps, loras=None) -> io.NodeOutput:
-        width, height = canvas(shape, AREAS[size])
-        latent = run_node("EmptyLatentImage", width=width, height=height, batch_size=1)[0]
-        return io.NodeOutput(krea(models, prompt, latent, seed, steps, 1.0, loras))
+    def execute(cls, models, family) -> io.NodeOutput:
+        return io.NodeOutput(models.diffusion(FAMILIES[family]))
 
 
-def krea(models, prompt, latent, seed, steps, denoise, loras):
-    clip = models.text("krea")
-    words = run_node("CLIPTextEncode", clip=clip, text=prompt)[0]
-    empty = run_node("ConditioningZeroOut", conditioning=words)[0]
-    if has_node("ConditioningKrea2Rebalance"):
-        words = run_node("ConditioningKrea2Rebalance", conditioning=words, preset="custom", multiplier=4.0,
-                         per_layer_weights=KREA_WEIGHTS, normalize_taps=False)[0]
-    release_text(clip)
-    model = apply_loras(models.diffusion("krea"), loras)
-    done = run_node("KSampler", model=model, seed=seed, steps=steps, cfg=1.0, sampler_name="euler", scheduler="beta",
-                    positive=words, negative=empty, latent_image=latent, denoise=denoise)[0]
-    return run_node("VAEDecode", samples=done, vae=models.vae("krea"))[0]
-
-
-class PictureFromPictures(io.ComfyNode):
+class LoadText(io.ComfyNode):
     @classmethod
     def define_schema(cls):
         return io.Schema(
-            node_id="MalaombraPictureFromPictures", display_name="Picture from Pictures (Qwen 2.1)", category=CATEGORY,
-            description="Character sheets, empty places, first frames and free edits, from one or more pictures.",
+            node_id="MalaombraLoadTextEncoder", display_name="Load Text Encoder", category=STEPS,
+            description="Opens the text encoder chosen in the model nodes.",
+            inputs=[Models.Input("models"), family_input()], outputs=[io.Clip.Output(display_name="clip")])
+
+    @classmethod
+    def execute(cls, models, family) -> io.NodeOutput:
+        return io.NodeOutput(models.text(FAMILIES[family]))
+
+
+class LoadVae(io.ComfyNode):
+    @classmethod
+    def define_schema(cls):
+        return io.Schema(
+            node_id="MalaombraLoadVae", display_name="Load VAE", category=STEPS,
+            description="Opens the VAE chosen in the model nodes.",
+            inputs=[Models.Input("models"), family_input()], outputs=[io.Vae.Output(display_name="vae")])
+
+    @classmethod
+    def execute(cls, models, family) -> io.NodeOutput:
+        return io.NodeOutput(models.vae(FAMILIES[family]))
+
+
+class LoadTools(io.ComfyNode):
+    @classmethod
+    def define_schema(cls):
+        return io.Schema(
+            node_id="MalaombraLoadBackgroundRemoval", display_name="Load Background Removal", category=STEPS,
+            description="Opens the background removal model chosen in 'Turbo and Tools'.",
+            inputs=[Models.Input("models")], outputs=[BackgroundRemoval.Output(display_name="bg_model")])
+
+    @classmethod
+    def execute(cls, models) -> io.NodeOutput:
+        return io.NodeOutput(models.background())
+
+
+class QwenTurboFile(io.ComfyNode):
+    @classmethod
+    def define_schema(cls):
+        return io.Schema(
+            node_id="MalaombraQwenTurboFile", display_name="Turbo LoRA of Qwen 2.1", category=STEPS,
+            description="The name of the turbo LoRA chosen in 'Turbo and Tools', for the turbo sampler.",
+            inputs=[Models.Input("models")], outputs=[io.String.Output(display_name="turbo_lora")])
+
+    @classmethod
+    def execute(cls, models) -> io.NodeOutput:
+        name = models.files.get("qwen_turbo")
+        if not name or name == "none":
+            raise ValueError("No turbo LoRA is chosen for Qwen 2.1: switch turbo off, or choose its file in 'Turbo and Tools'")
+        return io.NodeOutput(name)
+
+
+class ApplyLoras(io.ComfyNode):
+    @classmethod
+    def define_schema(cls):
+        return io.Schema(
+            node_id="MalaombraApplyLoras", display_name="Apply LoRA List", category=STEPS,
+            description="Adds the LoRAs of a LoRA List to a model, in order. An empty list changes nothing.",
+            inputs=[io.Model.Input("model"), Loras.Input("loras", optional=True)], outputs=[io.Model.Output(display_name="model")])
+
+    @classmethod
+    def execute(cls, model, loras=None) -> io.NodeOutput:
+        return io.NodeOutput(apply_loras(model, loras))
+
+
+class EditInstructions(io.ComfyNode):
+    @classmethod
+    def define_schema(cls):
+        return io.Schema(
+            node_id="MalaombraEditInstructions", display_name="Edit Instructions", category=STEPS,
+            description="Joins the ready instructions of a task with your own words.",
             inputs=[
-                Models.Input("models"), Loras.Input("loras", optional=True, tooltip="LoRAs made for Qwen Image 2.1"),
-                io.Autogrow.Input("images", template=io.Autogrow.TemplatePrefix(
-                    input=io.Image.Input("image"), prefix="image_", min=1, max=6)),
-                io.Combo.Input("task", options=list(TASKS), default="character sheet", tooltip="What to make. The right instructions are added by themselves."),
+                io.Combo.Input("task", options=list(TASKS), default="free edit", tooltip="What to make. The right instructions are added by themselves."),
                 io.String.Input("prompt", multiline=True, default="",
-                                tooltip="Details to add: clothes that are not visible, light, who stands where. In a free edit, the whole request. The pictures are <image1>, <image2>..."),
-                io.Combo.Input("shape", options=list(SHAPES), default="16:9 landscape"),
-                io.Combo.Input("size", options=list(AREAS), default="large (2 MP)"),
-                io.Int.Input("seed", default=1, min=0, max=0xffffffff, control_after_generate=False),
-                io.Boolean.Input("turbo", default=True, label_on="turbo, 6 steps", label_off="full, 30 steps")],
-            outputs=[io.Image.Output(display_name="image")])
+                                tooltip="In a free edit, the whole request. In the other tasks, only the details to add. The pictures are <image1>, <image2>...")],
+            outputs=[io.String.Output(display_name="text"), io.String.Output(display_name="task")])
 
     @classmethod
-    def execute(cls, models, images, task, prompt, shape, size, seed, turbo, loras=None) -> io.NodeOutput:
+    def execute(cls, task, prompt) -> io.NodeOutput:
         text = " ".join(part for part in (TASKS[task], prompt.strip()) if part)
         if not text:
             raise ValueError("Write what to change in the prompt")
-        width, height = canvas(shape, AREAS[size])
-        clip, vae = models.text("qwen"), models.vae("qwen")
-        connected = {name: image[:1] for name, image in images.items() if image is not None}
-        positive, negative = run_node("TextEncodeQwenImage21", clip=clip, vae=vae, prompt=text, negative_prompt="",
-                                      resolution=1344, images=connected)[:2]
-        release_text(clip)
-        latent = run_node("EmptyLatentImage", width=width, height=height, batch_size=1)[0]
-        model = apply_loras(models.diffusion("qwen"), loras)
-        model = run_node("QwenImage21Cache", model=model, device="cpu", dtype="default")[0]
-        settings = dict(model=model, seed=seed, positive=positive, negative=negative, latent_image=latent,
-                        sampler_name="euler", scheduler="simple", denoise=1.0)
-        lora = models.files.get("qwen_turbo")
-        if turbo and lora and lora != "none" and has_node("ComicChat Qwen Turbo Sampler"):
-            done = run_node("ComicChat Qwen Turbo Sampler", steps=6, cfg=1.0, turbo=True, turbo_lora=lora, **settings)[0]
-        else:
-            done = run_node("KSampler", steps=30, cfg=4.0, **settings)[0]
-        return io.NodeOutput(run_node("VAEDecode", samples=done, vae=vae)[0])
+        return io.NodeOutput(text, task)
 
 
-class CutOut(io.ComfyNode):
+class PictureSize(io.ComfyNode):
     @classmethod
     def define_schema(cls):
         return io.Schema(
-            node_id="MalaombraCutOut", display_name="Remove Background", category=CATEGORY,
-            description="Puts the person on a plain colour, so their background never enters the video.",
+            node_id="MalaombraPictureSize", display_name="Picture Size", category=STEPS,
+            description="Turns a shape and a size into pixels.",
             inputs=[
-                Models.Input("models"), io.Image.Input("image"),
-                io.Boolean.Input("enabled", default=True, tooltip="Off: the picture passes unchanged"),
+                Pictures.Input("pictures", optional=True, tooltip="With the automatic shape, the first picture gives the shape"),
+                io.String.Input("task", optional=True, force_input=True, tooltip="With the automatic shape, some tasks have a shape of their own"),
+                io.Combo.Input("shape", options=[AUTO, *SHAPES, CUSTOM], default="1:1 square"),
+                io.Combo.Input("size", options=list(AREAS), default="normal (1 MP)"),
+                io.Int.Input("width", default=1344, min=256, max=4096, step=16, tooltip="Only with the shape 'width × height'"),
+                io.Int.Input("height", default=768, min=256, max=4096, step=16, tooltip="Only with the shape 'width × height'")],
+            outputs=[io.Int.Output(display_name="width"), io.Int.Output(display_name="height")])
+
+    @classmethod
+    def execute(cls, shape, size, width, height, pictures=None, task="") -> io.NodeOutput:
+        automatic = (1, 1)
+        if task in WIDE_TASKS:
+            automatic = (16, 9)
+        elif (task or "").startswith("full body"):
+            automatic = (9, 16)
+        elif pictures:
+            automatic = (pictures[0].shape[2], pictures[0].shape[1])
+        return io.NodeOutput(*picture_size(shape, size, width, height, automatic))
+
+
+MOST_PICTURES = 6
+
+
+class SplitPictures(io.ComfyNode):
+    @classmethod
+    def define_schema(cls):
+        return io.Schema(
+            node_id="MalaombraSplitPictures", display_name="Selected Pictures", category=STEPS,
+            description="The pictures sent by the Image Studio, one for each output. The outputs without a picture stay empty.",
+            inputs=[Pictures.Input("pictures")],
+            outputs=[io.Image.Output(id=f"image_{number}", display_name=f"image {number}") for number in range(1, MOST_PICTURES + 1)])
+
+    @classmethod
+    def execute(cls, pictures) -> io.NodeOutput:
+        if len(pictures) > MOST_PICTURES:
+            raise ValueError(f"Qwen 2.1 works on up to {MOST_PICTURES} pictures together and {len(pictures)} are selected")
+        return io.NodeOutput(*pictures, *[None] * (MOST_PICTURES - len(pictures)))
+
+
+class PlainBackground(io.ComfyNode):
+    @classmethod
+    def define_schema(cls):
+        return io.Schema(
+            node_id="MalaombraPlainBackground", display_name="Subject on a Plain Colour", category=STEPS,
+            description="Keeps what the mask shows and puts it on a plain colour, so the old background never enters the video.",
+            inputs=[
+                io.Image.Input("image"), io.Mask.Input("mask"),
                 io.String.Input("colour", default="#D8D8D8", tooltip="Plain background colour"),
                 io.Boolean.Input("crop", default=True, tooltip="Cuts the empty space around the person: more of the picture is used"),
                 io.Float.Input("margin", default=0.04, min=0.0, max=0.5, step=0.01)],
             outputs=[io.Image.Output(display_name="image"), io.Mask.Output(display_name="mask")])
 
     @classmethod
-    def execute(cls, models, image, enabled, colour, crop, margin) -> io.NodeOutput:
-        if not enabled:
-            return io.NodeOutput(image, image.new_ones(image.shape[:3]))
-        return io.NodeOutput(*cut_out(models, image, parse_colour(colour), margin, crop))
+    def execute(cls, image, mask, colour, crop, margin) -> io.NodeOutput:
+        return io.NodeOutput(*on_plain(image, mask, parse_colour(colour), margin, crop))
 
 
 class FaceCloseUp(io.ComfyNode):
@@ -187,7 +273,9 @@ class FaceCloseUp(io.ComfyNode):
     @classmethod
     def execute(cls, models, image, zoom, move_x, move_y, colour) -> io.NodeOutput:
         background = parse_colour(colour)
-        clean, mask = cut_out(models, image[:1], background, 0, False)
+        image = image[:1, ..., :3]
+        outline = run_node("RemoveBackground", bg_removal_model=models.background(), image=image)[0]
+        clean, mask = on_plain(image, outline, background, 0, False)
         found = head_box(mask[0].cpu())
         if found is None:
             raise ValueError("No person was found in the picture")
@@ -208,108 +296,180 @@ class ReferenceBoard(io.ComfyNode):
             node_id="MalaombraReferenceBoard", display_name="Join Pictures", category=CATEGORY,
             description="Several pictures in one, never cropped or stretched: two sheets then take one place instead of two.",
             inputs=[
-                io.Autogrow.Input("images", template=io.Autogrow.TemplatePrefix(
-                    input=io.Image.Input("image", optional=True), prefix="image_", min=1, max=9)),
-                io.Combo.Input("layout", options=["auto", "row", "column", "grid"], default="auto"),
+                Pictures.Input("pictures", tooltip="From the Image Studio, in the order of their numbers"),
+                io.Combo.Input("layout", options=["column", "row", "grid"], default="column", tooltip="One above the other, side by side, or both"),
                 io.Int.Input("max_side", default=2048, min=256, max=8192, step=64),
                 io.Int.Input("gap", default=24, min=0, max=256),
                 io.String.Input("colour", default="#D8D8D8")],
             outputs=[io.Image.Output(display_name="image")])
 
     @classmethod
-    def execute(cls, images, layout, max_side, gap, colour) -> io.NodeOutput:
-        return io.NodeOutput(board([image for image in images.values() if image is not None], layout, parse_colour(colour), gap, max_side))
+    def execute(cls, pictures, layout, max_side, gap, colour) -> io.NodeOutput:
+        return io.NodeOutput(board(pictures, layout, parse_colour(colour), gap, max_side))
 
 
-SEEDVR = {"SeedVR 7B (best)": "7b", "SeedVR 3B (faster)": "3b"}
-KREA_DETAIL, RTX = "Krea 2 (invents detail)", "RTX (instant)"
+def short_side_input():
+    return io.Int.Input("short_side", default=1536, min=256, max=4096, step=16, tooltip="Short side of the result")
 
 
-class PictureUpscale(io.ComfyNode):
+def enlarged_size(image, short_side: int) -> list[int]:
+    height, width = image.shape[1:3]
+    return [max(16, round(value * short_side / min(width, height) / 16) * 16) for value in (width, height)]
+
+
+class ResizePicture(io.ComfyNode):
     @classmethod
     def define_schema(cls):
         return io.Schema(
-            node_id="MalaombraPictureUpscale", display_name="Enlarge Picture", category=CATEGORY,
-            description="SeedVR rebuilds real detail, Krea 2 invents it, RTX only enlarges.",
-            inputs=[
-                Models.Input("models"), io.Image.Input("image"),
-                io.Combo.Input("method", options=[*SEEDVR, KREA_DETAIL, RTX], default="SeedVR 7B (best)"),
-                io.Int.Input("short_side", default=1536, min=256, max=4096, step=64, tooltip="Short side of the result"),
-                io.String.Input("prompt", default="Detailed photograph, natural skin and fabric texture, sharp focus.", multiline=True, tooltip="Only for Krea 2"),
-                io.Float.Input("strength", default=0.25, min=0.05, max=0.8, step=0.05, tooltip="Only for Krea 2: how much it redraws"),
-                io.Int.Input("seed", default=1, min=0, max=0xffffffff, control_after_generate=False)],
-            outputs=[io.Image.Output(display_name="image")])
+            node_id="MalaombraResizePicture", display_name="Resize to Short Side", category=STEPS,
+            description="Enlarges a picture without new detail. The next steps add it.",
+            inputs=[io.Image.Input("image"), short_side_input()], outputs=[io.Image.Output(display_name="image")])
 
     @classmethod
-    def execute(cls, models, image, method, short_side, prompt, strength, seed) -> io.NodeOutput:
-        image = image[:1, ..., :3]
-        height, width = image.shape[1:3]
-        scale = short_side / min(width, height)
-        size = [max(16, round(value * scale / 16) * 16) for value in (width, height)]
-        if method in SEEDVR:
-            files = [name for name in folder_paths.get_filename_list("seedvr2") if SEEDVR[method] in name.lower()]
-            if not files or not has_node("SeedVR2VideoUpscaler"):
-                raise RuntimeError(f"{method} is not installed")
-            models.make_room("seedvr")
-            dit = run_node("SeedVR2LoadDiTModel", model=files[0], device="cuda:0", offload_device="cpu")[0]
-            vae = run_node("SeedVR2LoadVAEModel", model="ema_vae_fp16.safetensors", device="cuda:0", offload_device="cpu",
-                           encode_tiled=True, decode_tiled=True)[0]
-            import comfy.model_management
-
-            comfy.model_management.unload_all_models()
-            return io.NodeOutput(run_node(
-                "SeedVR2VideoUpscaler", image=image, dit=dit, vae=vae, seed=seed, resolution=short_side,
-                max_resolution=0, batch_size=1, uniform_batch_size=False, color_correction="lab")[0])
-        if method == RTX:
-            from contextlib import ExitStack
-
-            with ExitStack() as stack:
-                return io.NodeOutput(takes.enlarger(stack, *size)(image[0]).cpu()[None])
-        large = resize(image, *size)
-        latent = run_node("VAEEncode", pixels=large, vae=models.vae("krea"))[0]
-        return io.NodeOutput(krea(models, prompt, latent, seed, max(4, round(12 * strength) + 2), strength, None))
+    def execute(cls, image, short_side) -> io.NodeOutput:
+        return io.NodeOutput(resize(image[:1], *enlarged_size(image, short_side)))
 
 
-class ApprovedPicture(io.ComfyNode):
-    """The result of a stage. Once locked it no longer depends on what comes before it."""
-
+class RtxEnlarge(io.ComfyNode):
     @classmethod
     def define_schema(cls):
         return io.Schema(
-            node_id="MalaombraApprovedPicture", display_name="Approved Picture", category=CATEGORY, is_output_node=True,
-            description="Shows a picture and passes it on. Lock it when you like it: it is kept as it is, also after a restart, and the nodes before it no longer run.",
-            inputs=[
-                io.Image.Input("image", optional=True, lazy=True),
-                io.Boolean.Input("locked", default=False, label_on="locked", label_off="follows the nodes before it"),
-                io.String.Input("file", default="", advanced=True, tooltip="Kept picture, in ComfyUI's input folder. The Lock button fills it.")],
+            node_id="MalaombraRtxEnlarge", display_name="RTX Enlarge", category=STEPS,
+            description="The enlarger of NVIDIA cards: immediate, and nothing is redrawn.",
+            inputs=[io.Image.Input("image"), short_side_input()], outputs=[io.Image.Output(display_name="image")])
+
+    @classmethod
+    def execute(cls, image, short_side) -> io.NodeOutput:
+        from contextlib import ExitStack
+
+        with ExitStack() as stack:
+            return io.NodeOutput(takes.enlarger(stack, *enlarged_size(image, short_side))(image[0, ..., :3]).cpu()[None])
+
+
+class FreeMemory(io.ComfyNode):
+    @classmethod
+    def define_schema(cls):
+        return io.Schema(
+            node_id="MalaombraFreeMemory", display_name="Free Memory", category=STEPS,
+            description="Puts away the models of the other flows before a heavy step. The picture passes unchanged.",
+            inputs=[io.Image.Input("image"), Models.Input("models")], outputs=[io.Image.Output(display_name="image")])
+
+    @classmethod
+    def execute(cls, image, models) -> io.NodeOutput:
+        import comfy.model_management
+
+        models.make_room("tools")
+        comfy.model_management.unload_all_models()
+        return io.NodeOutput(image[:1, ..., :3])
+
+
+def seedvr_files() -> list[str]:
+    """The SeedVR models on this PC, the best one first. The list of the original node also names files that it would download."""
+    try:
+        files = folder_paths.get_filename_list("seedvr2")
+    except KeyError:
+        files = []
+    return sorted((name for name in files if name.endswith((".safetensors", ".gguf")) and "vae" not in name.lower()), key=lambda name: ("7b" not in name.lower(), "sharp" in name.lower(), name))
+
+
+class LoadSeedvr(io.ComfyNode):
+    @classmethod
+    def define_schema(cls):
+        files = seedvr_files() or ["none"]
+        return io.Schema(
+            node_id="MalaombraLoadSeedvr", display_name="Load SeedVR", category=STEPS,
+            description="Opens a SeedVR model that is already on this PC. Nothing is downloaded.",
+            inputs=[io.Combo.Input("file", options=files, default=files[0])], outputs=[Seedvr.Output(display_name="dit")])
+
+    @classmethod
+    def execute(cls, file) -> io.NodeOutput:
+        if file not in seedvr_files():
+            raise ValueError("This SeedVR model is not on this PC: choose another file or another method")
+        return io.NodeOutput(run_node("SeedVR2LoadDiTModel", model=file, device="cuda:0", offload_device="cpu")[0])
+
+
+METHODS = {"SeedVR (real detail)": "seedvr", "Krea 2 (invents detail)": "krea", "RTX (instant)": "rtx"}
+
+
+class ChooseMethod(io.ComfyNode):
+    @classmethod
+    def define_schema(cls):
+        return io.Schema(
+            node_id="MalaombraEnlargeMethod", display_name="Enlarge Method", category=STEPS,
+            description="Only the branch of the chosen method runs.",
+            inputs=[io.Combo.Input("method", options=list(METHODS), default=next(iter(METHODS))),
+                    *[io.Image.Input(name, optional=True, lazy=True) for name in METHODS.values()]],
             outputs=[io.Image.Output(display_name="image")])
 
     @classmethod
-    def check_lazy_status(cls, locked, file, image=None):
-        return [] if locked and file else ["image"] if image is None else []
+    def check_lazy_status(cls, method, **pictures):
+        name = METHODS[method]
+        return [name] if name in pictures and pictures[name] is None else []
 
     @classmethod
-    def validate_inputs(cls, locked, file):
-        if locked and file and not folder_paths.exists_annotated_filepath(file):
-            return f"The kept picture '{file}' is no longer in the input folder: unlock this node"
-        return True
-
-    @classmethod
-    def execute(cls, locked, file, image=None) -> io.NodeOutput:
-        if locked and file:
-            path = Path(folder_paths.get_annotated_filepath(file))
-            kept = {"filename": path.name, "subfolder": file.replace("\\", "/").rpartition("/")[0], "type": "input"}
-            return io.NodeOutput(takes.load_frame(path), ui={"malaombra_picture": [kept]})
+    def execute(cls, method, **pictures) -> io.NodeOutput:
+        image = pictures.get(METHODS[method])
         if image is None:
-            raise ValueError("Connect a picture, or lock one")
-        # rounded as the kept file will be: locking a picture never changes what follows it
-        image = image[:1, ..., :3].clamp(0, 1).mul(255).round().div(255)
-        path = takes.folder() / f"picture-{takes.fingerprint(image)}.png"
+            raise ValueError(f"Nothing is connected to '{METHODS[method]}'")
+        return io.NodeOutput(image)
+
+
+FLOWS = ["generate", "edit", "join", "upscale", "background"]
+
+
+class ImageStudio(io.ComfyNode):
+    """The bench of the pictures. Its buttons send the chosen pictures to one flow at a time."""
+
+    @classmethod
+    def define_schema(cls):
+        return io.Schema(
+            node_id="MalaombraImageStudio", display_name="Image Studio", category=CATEGORY,
+            description="Two carousels, your pictures and the results. The buttons send the chosen pictures to a flow; the result comes back here.",
+            inputs=[
+                io.String.Input("state", default="", advanced=True, tooltip="The two carousels, as the panel writes them"),
+                io.String.Input("request", default="", advanced=True, tooltip="What the last button asked for")],
+            outputs=[Pictures.Output(display_name="edit"), Pictures.Output(display_name="join"),
+                     io.Image.Output(display_name="upscale"), io.Image.Output(display_name="background")])
+
+    @classmethod
+    def execute(cls, state="", request="") -> io.NodeOutput:
+        wanted = json.loads(request or "{}")
+        flow = wanted.get("flow")
+        pictures = [library.shown_picture(file) for file in wanted.get("pictures") or []]
+        if flow == "join" and len(pictures) < 2:
+            raise ValueError("Select at least two pictures to join")
+        # the flows that were not asked for stay still, also when the whole workflow runs
+        ready = lambda name, result: result() if flow == name and pictures else ExecutionBlocker(None)
+        return io.NodeOutput(ready("edit", lambda: pictures), ready("join", lambda: pictures),
+                             ready("upscale", lambda: pictures[0]), ready("background", lambda: pictures[0]))
+
+
+class StudioResult(io.ComfyNode):
+    """The end of a flow. It gives the picture back to the Image Studio without a wire: ComfyUI does not run loops."""
+
+    @classmethod
+    def define_schema(cls):
+        return io.Schema(
+            node_id="MalaombraStudioResult", display_name="To the Image Studio", category=CATEGORY, is_output_node=True,
+            description="Puts the result of a flow in the right carousel of the Image Studio.",
+            inputs=[
+                io.Image.Input("image"),
+                io.Combo.Input("flow", options=FLOWS, default="generate", tooltip="The button of the Image Studio that starts this flow"),
+                io.String.Input("request", default="", advanced=True, tooltip="What the button asked for")],
+            outputs=[])
+
+    @classmethod
+    def execute(cls, image, flow, request="") -> io.NodeOutput:
+        image = image[:1, ..., :3].clamp(0, 1)
+        path = takes.folder() / f"picture-{takes.fingerprint(image.mul(255).round())}.png"
         if not path.exists():
             takes.save_frame(path, image[0])
-        return io.NodeOutput(image, ui={"malaombra_picture": [{**takes.preview(path), "width": image.shape[2], "height": image.shape[1]}]})
+        about = json.loads(request or "{}").get("about") or {}
+        return io.NodeOutput(ui={"malaombra_picture": [{
+            **about, "flow": flow, "width": image.shape[2], "height": image.shape[1], "file": takes.preview(path)}]})
 
 
 NODE_CLASS_MAPPINGS = {node.define_schema().node_id: node for node in (
-    TextToImage, PictureFromPictures, CutOut, FaceCloseUp, ReferenceBoard, PictureUpscale, ApprovedPicture)}
+    ImageStudio, StudioResult, LoadModel, LoadText, LoadVae, LoadTools, QwenTurboFile, ApplyLoras, EditInstructions, PictureSize,
+    SplitPictures, ReferenceBoard, PlainBackground, ResizePicture, RtxEnlarge, LoadSeedvr, FreeMemory, ChooseMethod, FaceCloseUp)}
 NODE_DISPLAY_NAME_MAPPINGS = {name: node.define_schema().display_name for name, node in NODE_CLASS_MAPPINGS.items()}

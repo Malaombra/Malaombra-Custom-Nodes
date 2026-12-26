@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import importlib
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -31,78 +32,68 @@ routes = importlib.import_module("malaombra_pack.malaombra.routes")
 takes = importlib.import_module("malaombra_pack.malaombra.takes")
 
 
-def person(name, number, sheet=True, face=False, voice=None, width=200, height=100):
-    return {"name": name, "number": number, "description": f"look of {name}",
-            "sheet": torch.zeros(1, height, width, 3) if sheet else None,
-            "face": torch.zeros(1, 64, 64, 3) if face else None, "voice": voice}
+def picture(name="", owner=""):
+    return torch.zeros(1, 100, 200, 3)
 
 
-def place(name, image=True):
-    return {"name": name, "description": "", "image": torch.zeros(1, 90, 160, 3) if image else None}
+def slots(**filled):
+    """s1="Anna" fills slot 1 with that name; a dictionary gives more."""
+    return {key.lstrip("s"): {"file": "x.png", **(item if isinstance(item, dict) else {"name": item})} for key, item in filled.items()}
 
 
-def project(people, places=(), **more):
-    return {"characters": people, "places": list(places), "merge": cast.MERGE_NONE, "style": "", "sound": "", "shape": "16:9 landscape",
-            "test_size": "normal (0.5 MP)", "output": "1080p", "final_steps": 8, "final_strength": 0.25,
-            "board_colour": (0.8, 0.8, 0.8), "loras": [], "models": None, **more}
+def references(**filled):
+    return cast.read_slots(slots(**filled), picture)
 
 
-JOIN = lambda images, layout: (layout, len(images))
+def project(found=(), **more):
+    return {"references": list(found), "style": "", "sound": "", "shape": "16:9 landscape", "test_size": "normal (0.5 MP)", "output": "1080p",
+            "final_steps": 8, "final_strength": 0.25, "loras": [], "models": None, **more}
 
 
-class Cast(unittest.TestCase):
-    def setUp(self):
-        self.people = [person("Anna", 1, face=True), person("Marco Rossi", 2, face=True)]
-        self.places = [place("Workshop"), place("Beach")]
+class References(unittest.TestCase):
+    def test_numbers_and_names_reach_the_right_picture(self):
+        found = references(s2={"name": "Marco Rossi", "note": "red shirt."}, s1="Anna", s5="Workshop", s6={"note": "oil painting"}, s7={"face_of": "1"}, s8={"name": "Box", "note": "the box of @2"})
+        text = cast.reference_prompt(project(), "@anna greets @2 and takes @box in the @workshop. Look of @6", found)
+        self.assertIn("<Subject 1> is Anna, the person in <Picture 1> and the face close-up in <Picture 5>, one single person.", text)
+        self.assertIn("<Subject 2> is Marco Rossi, the person in <Picture 2>, one single person: red shirt.", text)
+        self.assertIn("<Subject 3> is the place Workshop, shown in <Picture 3>.", text)
+        self.assertIn("<Picture 4>: gives only the artistic style", text)
+        self.assertIn("<Picture 6>: the box of <Subject 2>.", text)
+        self.assertIn("<Subject 1> greets <Subject 2> and takes <Picture 6> in the <Subject 3>. Look of <Picture 4>.", text)
 
-    def test_everyone_in_the_first_place_without_names(self):
-        people, scenes = cast.chosen(project(self.people, self.places), "They talk")
-        self.assertEqual(([p["name"] for p in people], [s["name"] for s in scenes]), (["Anna", "Marco Rossi"], ["Workshop"]))
-
-    def test_names_choose_people_and_places(self):
-        people, scenes = cast.chosen(project(self.people, self.places), "@marco_rossi walks on the @beach")
-        self.assertEqual(([p["name"] for p in people], [s["name"] for s in scenes]), (["Marco Rossi"], ["Beach"]))
-        self.assertEqual(cast.chosen(project(self.people, self.places), "The empty @beach")[0], [])
-        with self.assertRaisesRegex(ValueError, "@luca"):
-            cast.chosen(project(self.people), "@luca enters")
-
-    def test_picture_order_and_prompt_agree(self):
-        data = project(self.people, self.places)
-        found, where, extra = cast.arrange(data, self.people, self.places[:1], None, JOIN)
-        self.assertEqual(len(found), 5)
-        text = cast.reference_prompt(data, "@anna greets @2 in the @workshop", self.people, self.places[:1], where, extra)
-        self.assertIn("<Subject 1> is Anna, the person in <Picture 1> and the face close-up in <Picture 2>", text)
-        self.assertIn("<Subject 2> is Marco Rossi, the person in <Picture 3>", text)
-        self.assertIn("<Subject 3> is the place Workshop, shown in <Picture 5>", text)
-        self.assertIn("<Subject 1> greets <Subject 2> in the <Subject 3>.", text)
-
-    def test_merged_sheets_take_one_picture(self):
-        for merge, count, words in ((cast.MERGE_PAIRS, 4, "at the bottom in <Picture 1>"), (cast.MERGE_SHEETS, 4, "at the bottom in <Picture 1>"),
-                                    (cast.MERGE_ALL, 2, "in <Picture 1>")):
-            data = project(self.people, self.places, merge=merge)
-            found, where, extra = cast.arrange(data, self.people, self.places[:1], None, JOIN)
-            self.assertEqual(len(found), count, merge)
-            self.assertIn(words, cast.reference_prompt(data, "hi", self.people, self.places[:1], where, extra))
-
-    def test_nine_pictures_and_three_sounds(self):
-        people = [person(name, n, face=True) for n, name in enumerate("ABCD", 1)]
-        self.assertEqual(len(cast.arrange(project(people, self.places), people, self.places[:1], None, JOIN)[0]), 9)
-        with self.assertRaisesRegex(ValueError, "10 reference pictures"):
-            cast.arrange(project(people, self.places), people, self.places[:1], torch.zeros(1, 9, 9, 3), JOIN)
-        with self.assertRaisesRegex(ValueError, "4 reference sounds"):
-            cast.voices([person(n, 1, voice={}) for n in "ABCD"])
-
-    def test_no_more_than_four_people_in_a_shot(self):
-        people = [person(name, n) for n, name in enumerate("ABCDE", 1)]
+    def test_a_joined_picture_shows_several_people(self):
+        found = references(s1={"name": "Anna, Marco", "parts": 2, "layout": "column"}, s2={"parts": 2, "layout": "row"})
+        text = cast.reference_prompt(project(), "@marco looks at @1a, then @2 arrive", found)
+        self.assertIn("<Subject 2> is Marco, the person at the bottom in <Picture 1>", text)
+        self.assertIn("<Subject 3> is Character 2a, the person on the left in <Picture 2>", text)
+        self.assertIn("<Subject 2> looks at <Subject 1>, then <Subject 3> and <Subject 4> arrive.", text)
         with self.assertRaisesRegex(ValueError, "up to 4 people"):
-            cast.chosen(project(people), "They walk")
-        self.assertEqual(len(cast.chosen(project(people), "@a meets @e")[0]), 2)
+            references(s1={"parts": 3, "layout": "row"}, s2={"parts": 2, "layout": "row"})
+
+    def test_all_nine_slots(self):
+        found = references(**{f"s{n}": "" for n in range(1, 10)}, first="")
+        self.assertEqual([item["slot"] for item in found], list(range(1, 10)))
+        self.assertEqual(cast.labels(found)["9"], "<Picture 9>")
+
+    def test_unknown_names_are_explained(self):
+        found = references(s1="Anna")
+        cast.check_names(found, "@Anna and @1 talk")
+        for text in ("@luca enters", "@3 enters"):
+            with self.assertRaisesRegex(ValueError, "Available: @1 @anna"):
+                cast.check_names(found, text)
+
+    def test_frames_use_plain_names(self):
+        text = cast.frame_prompt(project(), "@1 waves at @workshop", references(s1="Anna", s5="Workshop"), True, False)
+        self.assertEqual(text, "The video starts from the given first frame. Anna waves at Workshop.")
 
     def test_complete_prompts_are_kept(self):
-        text = "subject_definitions:\n@anna is here"
-        data = project(self.people)
-        _, where, extra = cast.arrange(data, self.people, [], None, JOIN)
-        self.assertEqual(cast.reference_prompt(data, text, self.people, [], where, extra), "subject_definitions:\n<Subject 1> is here")
+        self.assertEqual(cast.reference_prompt(project(), "subject_definitions:\n@anna is here", references(s1="Anna")), "subject_definitions:\n<Subject 1> is here")
+
+    def test_long_and_continued_scenes_ask_for_no_cut(self):
+        self.assertIn("already in progress", cast.one_take("He laughs.", True))
+        self.assertNotIn("already in progress", cast.one_take("He laughs.", False))
+        for text in ("subject_definitions:\nx", "Cut to a close-up of @anna.", "Shot 2: he runs."):
+            self.assertEqual(cast.one_take(text, True), text)
 
     def test_long_shot_parts(self):
         self.assertEqual(cast.split_parts("a\n---\nb", 3), ["a", "b", "b"])
@@ -224,14 +215,14 @@ class Shots(unittest.TestCase):
             def key(self):
                 return {"m": 1}
 
-        data = data or project([person("Anna", 1)])
+        data = data or project(references(s1="Anna"))
         data["models"] = Store()
         return h3.Shot(data, {"mode": h3.MODE_REFERENCE, "start": h3.START_NEW, "quality": h3.TEST, "seconds": 5, "prompt": "hi", "seed": 1,
                               "source_start": 0.0, **settings}, media or {}, previous, print)
 
     def test_final_settings_do_not_change_the_test_take(self):
         one = self.shot()
-        other = self.shot(project([person("Anna", 1)], final_steps=20, output="4K"), quality=h3.FINAL)
+        other = self.shot(project(references(s1="Anna"), final_steps=20, output="4K"), quality=h3.FINAL)
         self.assertEqual(one.key(h3.TEST), other.key(h3.TEST))
         self.assertNotEqual(one.key(h3.FINAL), other.key(h3.FINAL))
         self.assertNotEqual(one.key(h3.TEST), self.shot(seed=2).key(h3.TEST))
@@ -250,13 +241,111 @@ class Shots(unittest.TestCase):
                                 ({"start": h3.START_FLOW, "previous": {"key": "gone", "test_key": "gone"}}, "no longer there")):
             with self.assertRaisesRegex(ValueError, words):
                 self.shot(previous=settings.pop("previous", None), **settings)
-        with self.assertRaisesRegex(ValueError, "needs a character"):
-            self.shot(project([]))
+        with self.assertRaisesRegex(ValueError, "needs a picture"):
+            self.shot(project())
+
+    def test_a_swap_takes_only_the_people(self):
+        shot = self.shot(project(references(s1="Anna", s5="Beach", s6="", s7={"face_of": 1})), mode=h3.MODE_SWAP, media={"source_video": object()})
+        self.assertEqual([item["kind"] for item in shot.references], ["person", "face"])
+        with self.assertRaisesRegex(ValueError, "at least one character"):
+            self.shot(project(references(s5="Beach")), mode=h3.MODE_SWAP, media={"source_video": object()})
 
     def test_swap_clips_follow_the_source(self):
         shot = self.shot(mode=h3.MODE_SWAP, seconds=30, source_start=2.0, media={"source_video": object()})
         self.assertEqual(shot._source_start(0), 2.0)
         self.assertAlmostEqual(shot._source_start(1), 2 + (shot.lengths[0] - 39) / 24)
+
+
+def load_nodes(folder: str):
+    # the module imports its helpers as ComfyUI's loader names them
+    sys.modules["malaombra_pack.malaombra"] = importlib.import_module("malaombra_pack.malaombra")
+    spec = importlib.util.spec_from_file_location(f"malaombra_pack.{folder}_nodes", ROOT / f"nodes/{folder}/nodes.py")
+    module = importlib.util.module_from_spec(spec)
+    register, routes.register = routes.register, lambda: None
+    try:
+        spec.loader.exec_module(module)
+    finally:
+        routes.register = register
+    return module
+
+
+class Nodes(unittest.TestCase):
+    def test_model_nodes_add_up(self):
+        studio = load_nodes("studio")
+        text = studio.StudioTextEncoders.execute(krea_text="a").result[0]
+        self.assertEqual(studio.StudioModels.execute(more=text, krea_model="b").result[0].files, {"krea_text": "a", "krea_model": "b"})
+        fields = [name for kind in (studio.MAIN, studio.TEXT, studio.VAES, studio.TOOLS) for name, *_ in kind]
+        self.assertEqual(len(fields), len(set(fields)))
+
+    def test_picture_sizes(self):
+        images = load_nodes("images")
+        self.assertEqual(images.picture_size(images.CUSTOM, "", 1000, 777), (992, 768))
+        width, height = images.picture_size(images.AUTO, "normal (1 MP)", 0, 0, (600, 900))
+        self.assertAlmostEqual(width / height, 2 / 3, delta=0.04)
+
+    def test_the_steps_of_the_flows(self):
+        images = load_nodes("images")
+        tall = torch.zeros(1, 600, 400, 3)
+        size = lambda **given: tuple(images.PictureSize.execute(images.AUTO, "normal (1 MP)", 0, 0, **given).result)
+        self.assertGreater(*size(pictures=[tall], task="character sheet"))
+        self.assertLess(*size(pictures=[tall], task="free edit"))
+        self.assertEqual(images.SplitPictures.execute([1, 2]).result, (1, 2, None, None, None, None))
+        with self.assertRaisesRegex(ValueError, "up to 6"):
+            images.SplitPictures.execute([0] * 7)
+        self.assertIn("Red scarf", images.EditInstructions.execute("character sheet", " Red scarf ").result[0])
+        with self.assertRaisesRegex(ValueError, "what to change"):
+            images.EditInstructions.execute("free edit", " ")
+        self.assertEqual(images.enlarged_size(tall, 1024), [1024, 1536])
+
+    def test_only_the_chosen_way_to_enlarge_runs(self):
+        images = load_nodes("images")
+        chosen = next(name for name, branch in images.METHODS.items() if branch == "krea")
+        self.assertEqual(images.ChooseMethod.check_lazy_status(chosen, seedvr=None, krea=None, rtx=None), ["krea"])
+        self.assertEqual(images.ChooseMethod.check_lazy_status(chosen, seedvr=None, krea=1, rtx=None), [])
+        self.assertEqual(images.ChooseMethod.execute(chosen, krea=7).result, (7,))
+        with self.assertRaisesRegex(ValueError, "Nothing is connected"):
+            images.ChooseMethod.execute(chosen)
+
+    def test_only_seedvr_files_of_this_pc_are_offered(self):
+        images = load_nodes("images")
+        self.addCleanup(setattr, images.folder_paths, "get_filename_list", images.folder_paths.get_filename_list)
+        images.folder_paths.get_filename_list = lambda folder: [".validation_cache.json", "ema_vae.safetensors", "seedvr2_3b.safetensors", "seedvr2_7b_sharp.safetensors", "seedvr2_7b.safetensors"]
+        self.assertEqual(images.seedvr_files(), ["seedvr2_7b.safetensors", "seedvr2_7b_sharp.safetensors", "seedvr2_3b.safetensors"])
+        with self.assertRaisesRegex(ValueError, "not on this PC"):
+            images.LoadSeedvr.execute("seedvr2_7b_other.gguf")
+
+    def test_plain_background_keeps_the_subject(self):
+        images = load_nodes("images")
+        image, mask = torch.ones(1, 40, 40, 3), torch.zeros(1, 40, 40)
+        mask[:, 10:30, 15:25] = 1
+        result, outline = images.on_plain(image, mask, (0.0, 0.0, 0.0), 0, True)
+        self.assertEqual(tuple(result.shape), (1, 20, 10, 3))
+        self.assertTrue(bool((result == 1).all()))
+        result, _ = images.on_plain(image, mask, (0.0, 0.0, 0.0), 0, False)
+        self.assertEqual(float(result[0, 0, 0, 0]), 0)
+
+    def test_only_the_chosen_flow_gets_pictures(self):
+        images = load_nodes("images")
+        self.addCleanup(setattr, images.library, "shown_picture", images.library.shown_picture)
+        images.library.shown_picture = lambda file: file
+        blocked = lambda flow, count: [type(value).__name__ == "ExecutionBlocker" for value in images.ImageStudio.execute(
+            request=json.dumps({"flow": flow, "pictures": list(range(count))})).result]
+        self.assertEqual(blocked("edit", 1), [False, True, True, True])
+        self.assertEqual(blocked("upscale", 1), [True, True, False, True])
+        self.assertEqual(blocked("generate", 0), [True] * 4)
+        with self.assertRaisesRegex(ValueError, "at least two"):
+            blocked("join", 1)
+
+
+class Loras(unittest.TestCase):
+    def test_list_keeps_order_and_skips_what_is_off(self):
+        module = load_nodes("studio")
+        rows = json.dumps([{"name": "b", "strength": 0.5, "enabled": True}, {"name": "a", "strength": 1, "enabled": False},
+                           {"name": "c", "strength": 0, "enabled": True}, {"name": "a", "strength": -1}])
+        self.assertEqual(module.read_loras(rows, ["a", "b", "c"]), [("b", 0.5), ("a", -1.0)])
+        self.assertEqual(module.read_loras("", []), [])
+        with self.assertRaisesRegex(ValueError, "'b' is no longer installed"):
+            module.read_loras(rows, ["a"])
 
 
 class Library(unittest.TestCase):
@@ -266,32 +355,29 @@ class Library(unittest.TestCase):
         self.addCleanup(folder_paths.set_input_directory, folder_paths.get_input_directory())
         folder_paths.set_input_directory(self.temp.name)
 
-    def test_the_cast_comes_back_from_its_files(self):
-        sheet, face = torch.rand(1, 40, 60, 3), torch.rand(1, 32, 32, 3)
-        voice = {"waveform": torch.rand(1, 2, 800) * 0.5, "sample_rate": 16000}
-        names = [library.keep_picture(sheet), library.keep_picture(face), library.keep_sound(voice)]
-        self.assertEqual(names[0], library.keep_picture(sheet.clone()))
-        self.assertTrue(all(name.startswith("malaombra/") and (Path(self.temp.name) / name).is_file() for name in names))
-        data = library.read(json.dumps({"cast": [{"name": "Anna B", "description": "red hair", "sheet": names[0], "face": names[1], "voice": names[2]}],
-                                        "places": [{"name": "Beach", "image": names[0]}], "title": "T", "merge": "?", "final_steps": 6}))
-        result = library.project(data, "models")
-        anna = result["characters"][0]
-        self.assertEqual((anna["number"], anna["sheet"].shape, anna["face"].shape, anna["voice"]["sample_rate"]), (1, (1, 40, 60, 3), (1, 32, 32, 3), 16000))
-        self.assertLess((anna["sheet"] - sheet).abs().max(), 1 / 255)
-        self.assertEqual((result["merge"], result["final_steps"], result["places"][0]["image"].shape), (cast.MERGE_NONE, 6, (1, 40, 60, 3)))
-        self.assertEqual(library.find(data, "@anna_b", "face close-up").shape, (1, 32, 32, 3))
-        self.assertEqual(library.find(data, "Beach", "place picture").shape, (1, 40, 60, 3))
-        for name, kind, words in (("luca", "character sheet", "Available: @anna_b"), ("Beach", "character sheet", "No @beach")):
-            with self.assertRaisesRegex(ValueError, words):
-                library.find(data, name, kind)
+    def test_pictures_open_as_the_eye_sees_them(self):
+        from PIL import Image
+
+        photo = Image.new("RGB", (60, 40), (255, 0, 0))
+        turned = photo.getexif()
+        turned[0x0112] = 6  # a phone held upright
+        photo.save(Path(self.temp.name) / "photo.jpg", exif=turned)
+        self.assertEqual(library.kept_picture("photo.jpg", "slot 1").shape, (1, 60, 40, 3))
+        Image.new("RGBA", (8, 8), (0, 0, 0, 0)).save(Path(self.temp.name) / "clear.png")
+        self.assertAlmostEqual(float(library.shown_picture({"filename": "clear.png", "type": "input"}).mean()), 216 / 255, delta=0.01)
+
+    def test_the_look_comes_from_the_director(self):
+        data = library.read(json.dumps({"shape": "1:1 square", "title": "T", "final_steps": 6}))
+        result = library.project(data, "models", None)
+        self.assertEqual((result["shape"], result["final_steps"], result["references"]), ("1:1 square", 6, []))
 
     def test_only_the_input_folder_is_read(self):
         outside = Path(self.temp.name).parent / "outside-malaombra-test.png"
         for name in ("../outside-malaombra-test.png", str(outside), 7):
             with self.assertRaisesRegex(ValueError, "not a file of ComfyUI's input folder"):
-                library.kept_file(name, "@anna")
-        with self.assertRaisesRegex(ValueError, "make @anna again"):
-            library.kept_file("malaombra/gone.png", "@anna")
+                library.kept_file(name, "slot 1")
+        with self.assertRaisesRegex(ValueError, "slot 1 is no longer"):
+            library.kept_file("malaombra/gone.png", "slot 1")
         for text in ("", "{", "[]", "{}"):
             with self.assertRaisesRegex(ValueError, "add a Director"):
                 library.read(text)

@@ -12,9 +12,6 @@
 .mlb input[type=number] { width:58px; cursor:text; }
 .mlb-state { flex:0 0 auto; min-height:17px; color:#aaa; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .mlb-state.work { color:#7db7f5; } .mlb-state.bad { color:#ef8a80; white-space:normal; }
-.mlb-cast { flex:0 0 auto; display:flex; flex-wrap:wrap; gap:5px; }
-.mlb-cast span { padding:2px 8px; border-radius:10px; background:#333; }
-.mlb-cast span.full { background:#7a2f2a; }
 .mlb-track { flex:0 0 92px; display:flex; gap:3px; padding:3px; border-radius:6px; background:#161616; overflow-x:auto; }
 .mlb-block { position:relative; flex:1 1 0; min-width:74px; border:2px solid #555; border-radius:5px; background:#262626 center/cover; cursor:pointer; overflow:hidden; }
 .mlb-block.test { border-color:#4f8fd6; } .mlb-block.final { border-color:#4aa564; } .mlb-block.old { border-style:dashed; }
@@ -24,7 +21,36 @@
 .mlb-block b { top:0; } .mlb-block small { bottom:0; }
 .mlb-block i { position:absolute; top:0; right:0; bottom:0; width:8px; cursor:ew-resize; background:#fff2; }
 @keyframes mlb-pulse { to { border-color:#f0c35a; } }
-.mlb-cast { align-items:center; }
-.mlb-cast span { cursor:pointer; } .mlb-cast span:hover { background:#444; }
-.mlb-cast span i { font-style:normal; padding:0 2px; color:#bbb; } .mlb-cast span i:hover { color:#ef8a80; }
-.mlb-cast em { color:#888; } .mlb-cast b { margin-left:auto; padding:2px 8px; border-radius:10px; font-weight:normal; color:#aaa; } .mlb-cast b.full { background:#7a2f2a; color:#fff; }
+.mlb-rows { flex:1 1 auto; display:flex; flex-direction:column; gap:4px; overflow-y:auto; } .mlb-rows em { color:#888; }
+.mlb-row { display:flex; align-items:center; gap:5px; } .mlb-row select { flex:1 1 0; min-width:0; text-overflow:ellipsis; }
+.mlb-row.off { opacity:.5; } .mlb-row.bad select { border-color:#c0564b; color:#ef8a80; }
+/* image studio */
+.mlb input[type=text] { width:100%; min-height:24px; padding:2px 6px; border:1px solid #555; border-radius:5px; background:#1d1d1d; color:#eee; font:inherit; }
+.mlb-middle { justify-content:center; }
+.mlb-line { width:1px; height:22px; margin:0 6px; background:#666; }
+.mlb button.mlb-switch { border-radius:13px; opacity:.6; } .mlb button.mlb-switch::before { content:"○ "; }
+.mlb button.mlb-switch.on { opacity:1; border-color:#4aa564; background:#24492f; } .mlb button.mlb-switch.on::before { content:"● "; }
+.mlb-sides { flex:1 1 0; min-height:0; display:grid; grid-template-columns:1fr 1fr; gap:14px; }
+.mlb-side { min-width:0; min-height:0; display:flex; flex-direction:column; gap:6px; padding:8px; border:1px solid #3d5f4a; border-radius:8px; background:#17201a; }
+.mlb-side.outputs { border-color:#7a5426; background:#211a12; }
+.mlb-head { display:flex; justify-content:space-between; font-size:14px; } .mlb-head span { color:#aaa; }
+.mlb-stage { flex:1 1 0; min-height:0; display:grid; grid-template-columns:auto 1fr 7fr 1fr auto; align-items:center; gap:6px; }
+.mlb-stage>p { grid-column:1/-1; margin:0; text-align:center; color:#8a8a8a; }
+.mlb-stage>button { height:64px; font-size:18px; padding:0 7px; }
+.mlb-shot { min-width:0; display:grid; place-items:center; container-type:size; }
+.mlb-fit { position:relative; width:min(100cqw, 100cqh * var(--shape)); aspect-ratio:var(--shape); border-radius:6px; overflow:hidden; background:#0c0c0c; }
+.mlb-shot.centre { height:100%; } .mlb-shot.aside { height:45%; opacity:.6; cursor:pointer; } .mlb-shot.aside:hover { opacity:1; }
+.mlb-shot img { position:absolute; inset:0; width:100%; height:100%; object-fit:contain; }
+.mlb button.mlb-pick { position:absolute; top:8px; left:8px; width:30px; height:30px; min-height:0; padding:0; border:2px solid #fff; border-radius:50%; background:#0009; font-weight:bold; box-shadow:0 0 4px #000; }
+.mlb-shot.aside .mlb-pick { transform:scale(.7); transform-origin:top left; } .mlb button.mlb-pick.on { background:#2f7fd6; }
+.mlb-about { min-height:17px; text-align:center; color:#aaa; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.mlb-slots { flex:1 1 0; min-height:0; display:flex; gap:8px; overflow-x:auto; }
+.mlb-slot { flex:1 0 150px; min-width:0; display:flex; flex-direction:column; gap:4px; padding:6px; border:1px dashed #555; border-radius:7px; background:#1a1a1a; }
+.mlb-slot.full { border-style:solid; border-color:#4aa564; } .mlb-slot.frame { background:#241a2d; } .mlb-slot.frame.full { border-color:#9a6bc0; }
+.mlb-slot header { display:flex; align-items:center; gap:4px; min-height:24px; } .mlb-slot header b { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.mlb-slot header button { min-height:22px; padding:0 7px; }
+.mlb-frame { position:relative; flex:1 1 0; min-height:60px; display:grid; place-items:center; border-radius:5px; background:#0c0c0c; color:#777; overflow:hidden; } .mlb-frame p { margin:0; }
+.mlb-frame img { position:absolute; inset:0; width:100%; height:100%; object-fit:contain; }
+.mlb-slot code { color:#f0c35a; } .mlb-slot select { width:100%; }
+.mlb-column { display:flex; flex-direction:column; gap:6px; }
+.mlb-column[hidden] { display:none; }

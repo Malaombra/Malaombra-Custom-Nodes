@@ -12,7 +12,7 @@ from . import cast as casting
 from . import takes
 from .bridge import has_node, run_node
 from .models import apply_loras, release_text, release_video_memory
-from .pictures import board, canvas, resize
+from .pictures import canvas, resize
 
 FPS = takes.FPS
 CONTEXT_FRAMES, CONTEXT_VIDEO, CONTEXT_AUDIO = 39, 12, 65  # the same instant on the three clocks of H3
@@ -142,6 +142,8 @@ class Shot:
         self.model_field = "h3_reference_model" if self.uses_references else "h3_frames_model"
         self.turbo_field = "h3_reference_turbo" if self.uses_references else "h3_frames_turbo"
         self.flow = self.start == START_FLOW
+        # a character swap keeps the place and the look of its video
+        self.references = [item for item in project["references"] if not self.swap or item["kind"] in ("person", "face")]
         self.lengths = clip_lengths(settings["seconds"], self.flow)
         self.texts = casting.split_parts(settings["prompt"], len(self.lengths))
         self.loras = [*project.get("loras", []), *(settings.get("loras") or [])]
@@ -161,20 +163,18 @@ class Shot:
         if self.swap and self.media.get("source_video") is None:
             raise ValueError("'character swap' needs the video to change in 'source_video'")
         if self.uses_references:
-            cast, scenes = casting.chosen(self.project, self.settings["prompt"])
-            if self.swap:
-                scenes = []
-                if not cast:
-                    raise ValueError("'character swap' needs at least one character in the cast of the Director")
-            elif not (cast or scenes or any(self.media.get(k) is not None for k in ("extra_picture", "first_frame"))):
-                raise ValueError("'references to video' needs a character, a place or a picture")
+            casting.check_names(self.references, self.settings["prompt"])
+            if self.swap and not self.references:
+                raise ValueError("'character swap' needs at least one character in the slots of the scene")
+            if not (self.references or self.media.get("first_frame") is not None):
+                raise ValueError("'references to video' needs a picture in the slots of the scene")
 
     # -- names -----------------------------------------------------------------
 
     def key(self, quality: str) -> str:
         project = self.project
-        people = {k: project[k] for k in ("characters", "places", "merge", "style", "sound", "shape")}
-        values = [people, self.loras, self.store.key(), self.media, self.sizes[TEST],
+        shared = {**{k: project[k] for k in ("style", "sound", "shape")}, "references": self.references}
+        values = [shared, self.loras, self.store.key(), self.media, self.sizes[TEST],
                   {k: v for k, v in self.settings.items() if k not in ("quality", "loras", "number")}]
         if self.start != START_NEW:
             values.append(self._previous_key(quality))
@@ -195,6 +195,8 @@ class Shot:
     def _condition(self, index: int, quality: str):
         width, height = self.sizes[quality]
         length, text = self.lengths[index], self.texts[index]
+        if (len(self.lengths) > 1 or self.flow) and not self.swap:
+            text = casting.one_take(text, goes_on=bool(index or self.flow))
         first = self.media.get("first_frame") if index == 0 and self.start == START_NEW else None
         if index == 0 and self.start == START_FRAME:
             first = takes.load_frame(takes.folder() / f"{self._previous_key(quality)}-last.png")
@@ -203,24 +205,18 @@ class Shot:
         clip, vae, audio_vae = store.text("h3"), store.vae("h3"), store.vae("h3", "h3_audio_vae")
         project = self.project
         if not self.uses_references:
-            prompt = casting.frame_prompt(project, text, first is not None, last is not None)
+            prompt = casting.frame_prompt(project, text, project["references"], first is not None, last is not None)
             return run_node(
                 "MiniMaxH3ImageToVideo", clip=clip, vae=vae, prompt=prompt, width=width, height=height, length=length,
                 first_frame=None if first is None else cover(first, width, height),
                 last_frame=last)
-        cast, scenes = casting.chosen(project, self.settings["prompt"])
-        scenes = [] if self.swap else scenes
-        colour = project["board_colour"]
-        pictures, where, extra = casting.arrange(
-            project, cast, scenes, self.media.get("extra_picture"),
-            lambda images, layout: board(images, layout, colour, max_side=2048))
-        audios = [] if self.swap else casting.voices(cast, self.media.get("audio"))
-        prompt = casting.reference_prompt(
-            project, text, cast, scenes, where, extra, audios, swap=self.swap,
-            starts_from_frame=first is not None and not self.swap)
+        audio = None if self.swap else self.media.get("audio")
+        pictures = [item["image"] for item in self.references]
+        prompt = casting.reference_prompt(project, text, self.references, sound=audio is not None, swap=self.swap,
+                                          starts_from_frame=first is not None and not self.swap)
         self.prompt, self.pictures = prompt, len(pictures)
         inputs = {"ref_images": {f"ref_image_{i}": picture for i, picture in enumerate(pictures)},
-                  "ref_audios": {f"ref_audio_{i}": audio for i, (_, audio) in enumerate(audios)}}
+                  "ref_audios": {} if audio is None else {"ref_audio_0": audio}}
         sound = None
         if self.swap:
             frames, sound = source_clip(self.media["source_video"], self._source_start(index), length, width, height)

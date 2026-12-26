@@ -2,7 +2,7 @@
 
 Krea 2, Qwen Image and MiniMax H3 together do not fit in the memory of a normal PC. Only one family is
 kept at a time, and only one of the two H3 models. The loaded models belong to the output of the
-Studio Models node: when ComfyUI empties its cache they are freed with it.
+last model node: when ComfyUI empties its cache they are freed with it.
 """
 from __future__ import annotations
 
@@ -12,6 +12,7 @@ import weakref
 from .bridge import run_node
 
 _STORES: "weakref.WeakSet[ModelStore]" = weakref.WeakSet()
+_OPEN = weakref.WeakValueDictionary()  # a file that is still open somewhere is not read twice
 
 FAMILIES = {
     "krea": {"unet": "krea_model", "clip": "krea_text", "vae": "krea_vae", "clip_type": "krea2"},
@@ -48,13 +49,17 @@ class ModelStore:
 
     def _once(self, slot: str, build):
         if slot not in self.loaded:
-            self.loaded[slot] = build()
+            key = (slot, *sorted(self.files.items()))
+            opened = _OPEN.get(key)
+            if opened is None:
+                opened = _OPEN[key] = build()
+            self.loaded[slot] = opened
         return self.loaded[slot]
 
     def _file(self, field: str) -> str:
         name = self.files.get(field)
         if not name or name == "none":
-            raise ValueError(f"Choose the file for '{field}' in the Studio Models node")
+            raise ValueError(f"No file is chosen for '{field}': look in the model nodes")
         return name
 
     def diffusion(self, family: str, field: str | None = None):
@@ -70,7 +75,7 @@ class ModelStore:
     def text(self, family: str):
         self.make_room(family)
         spec = FAMILIES[family]
-        return self._once("clip", lambda: run_node(
+        return self._once(f"clip:{family}", lambda: run_node(
             "CLIPLoader", clip_name=self._file(spec["clip"]), type=spec["clip_type"])[0])
 
     def vae(self, family: str, field: str | None = None):
