@@ -311,13 +311,18 @@ class Nodes(unittest.TestCase):
         tall = torch.zeros(1, 600, 400, 3)
         size = lambda **given: tuple(images.PictureSize.execute(images.AUTO, "1280 px", 0, 0, **given).result)
         self.assertGreater(*size(pictures=[tall], task="character sheet"))
-        self.assertLess(*size(pictures=[tall], task="free edit"))
+        self.assertLess(*size(pictures=[tall], task="none"))
         self.assertEqual(images.SplitPictures.execute([1, 2]).result, (1, 2, None, None, None, None))
         with self.assertRaisesRegex(ValueError, "up to 6"):
             images.SplitPictures.execute([0] * 7)
-        self.assertIn("Red scarf", images.EditInstructions.execute("character sheet", " Red scarf ").result[0])
+        # the preset is already in the prompt, so only the prompt counts; an empty one still means the preset
+        edit = lambda *given: images.EditInstructions.execute(*given).result
+        self.assertEqual(edit("character sheet", " Red scarf "), ("Red scarf", "character sheet"))
+        self.assertEqual(edit("face close-up", ""), (images.TASKS["face close-up"], "face close-up"))
+        [task] = [item for item in images.EditInstructions.define_schema().inputs if item.id == "task"]
+        self.assertEqual(task.as_dict()["malaombra_texts"], images.TASKS)
         with self.assertRaisesRegex(ValueError, "what to change"):
-            images.EditInstructions.execute("free edit", " ")
+            edit("none", " ")
         self.assertEqual(images.enlarged_size(tall, 1024), [1024, 1536])
 
     def test_only_the_chosen_way_to_enlarge_runs(self):

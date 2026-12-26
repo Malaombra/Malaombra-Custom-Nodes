@@ -50,10 +50,11 @@ export function pictureGrid(on) {
 
   function tile(item) {
     const pick = el("button", { type: "button", className: "mlb-pick", title: "Click: select, in order" });
-    const name = el("small", { textContent: item.id }), badge = el("em");
-    const node = el("div", { className: "mlb-tile" }, el("img", { src: smallUrl(item), loading: "lazy", draggable: false }), pick, badge, name);
+    const name = el("small", { textContent: item.id }), badge = el("em"), goes = el("em", { className: "mlb-in", textContent: "input", hidden: true });
+    const node = el("div", { className: "mlb-tile" }, el("img", { src: smallUrl(item), loading: "lazy", draggable: false }), pick, badge, goes, name);
     node.pick = pick;
     node.badge = badge;
+    node.goes = goes;
     pick.addEventListener("click", (event) => { event.stopPropagation(); from = item.id; on.pick([item.id]); });
     node.addEventListener("click", (event) => {
       if (event.shiftKey) {
@@ -71,8 +72,8 @@ export function pictureGrid(on) {
   return {
     box, zoom,
     columns: () => getComputedStyle(box).gridTemplateColumns.split(" ").length,
-    /** `state` is { current, picks, used }: used tells the slot that has a picture. */
-    paint(items, { current, picks, used }) {
+    /** `state` is { current, picks, used, feed }: used tells the slot that has a picture, feed the pictures that go into a flow. */
+    paint(items, { current, picks, used, feed }) {
       ids = items.map((item) => item.id);
       const key = items.map((item) => `${item.id}/${item.version}`).join("\n");
       if (key !== drawn) {
@@ -92,6 +93,7 @@ export function pictureGrid(on) {
         node.classList.toggle("picked", order >= 0);
         node.pick.classList.toggle("on", order >= 0);
         node.pick.textContent = order >= 0 ? order + 1 : "";
+        node.goes.hidden = !feed.includes(item.id);
         node.badge.textContent = slot ? `slot ${slot}` : item.kept ? "" : "not saved";
         node.title = [item.id, `${item.width}×${item.height}`, item.note].filter(Boolean).join("\n");
       }

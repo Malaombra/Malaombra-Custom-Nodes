@@ -26,7 +26,9 @@ STEPS = f"{CATEGORY}/Steps"
 SIZES = [f"{pixels} px" for pixels in (1024, 1280, 1536, 1920, 2048)]
 AUTO, CUSTOM = "automatic", "width × height"
 
+FREE = "none"
 TASKS = {
+    FREE: "",
     "character sheet": (
         "Create a character reference sheet of the person in the input image: one wide image with four views of the same person "
         "side by side on a plain light grey studio background. From left to right: full-body front view, full-body left side view, "
@@ -52,7 +54,6 @@ TASKS = {
     "scene with the input pictures": (
         "Create one single cinematic photograph, not a grid, with the people and the place of the input images. Keep the exact face, "
         "hair and clothes of each person. Only one single view of the place is shown. Realistic scale and contact shadows."),
-    "free edit": "",
 }
 WIDE_TASKS = ("character sheet", "place, four angles", "place, one view", "scene with the input pictures")
 
@@ -180,18 +181,19 @@ class EditInstructions(io.ComfyNode):
     def define_schema(cls):
         return io.Schema(
             node_id="MalaombraEditInstructions", display_name="Edit Instructions", category=STEPS,
-            description="Joins the ready instructions of a task with your own words.",
+            description="The request for the edit. A preset only writes its text in the prompt, where you can change it.",
             inputs=[
-                io.Combo.Input("task", options=list(TASKS), default="free edit", tooltip="What to make. The right instructions are added by themselves."),
+                io.Combo.Input("task", display_name="preset", options=list(TASKS), default=FREE, extra_dict={"malaombra_texts": TASKS},
+                               tooltip="Writes a ready text in the prompt. With 'none' you write all of it"),
                 io.String.Input("prompt", multiline=True, default="",
-                                tooltip="In a free edit, the whole request. In the other tasks, only the details to add. The pictures are <image1>, <image2>...")],
+                                tooltip="What the model reads: all of it is yours to change. The pictures are <image1>, <image2>...")],
             outputs=[io.String.Output(display_name="text"), io.String.Output(display_name="task")])
 
     @classmethod
     def execute(cls, task, prompt) -> io.NodeOutput:
-        text = " ".join(part for part in (TASKS[task], prompt.strip()) if part)
+        text = prompt.strip() or TASKS[task]
         if not text:
-            raise ValueError("Write what to change in the prompt")
+            raise ValueError("Write what to change in the prompt, or choose a preset")
         return io.NodeOutput(text, task)
 
 

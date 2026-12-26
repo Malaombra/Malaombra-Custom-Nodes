@@ -54,10 +54,17 @@ export const find = (type) => app.graph?._nodes?.find((node) => node.type === ty
 
 /** The nodes that work together: those in the smallest group around one of them. */
 export function groupOf(anchor) {
-  const within = (group, node) => node.pos[0] >= group.pos[0] && node.pos[0] < group.pos[0] + group.size[0]
-    && node.pos[1] >= group.pos[1] && node.pos[1] < group.pos[1] + group.size[1];
-  const group = (anchor.graph._groups || []).filter((item) => within(item, anchor)).sort((a, b) => a.size[0] * a.size[1] - b.size[0] * b.size[1])[0];
-  return group ? anchor.graph._nodes.filter((node) => within(group, node)) : [anchor];
+  const frame = frameOf(anchor);
+  return frame ? anchor.graph._nodes.filter((node) => within(frame, node)) : [anchor];
+}
+const within = (group, node) => node.pos[0] >= group.pos[0] && node.pos[0] < group.pos[0] + group.size[0]
+  && node.pos[1] >= group.pos[1] && node.pos[1] < group.pos[1] + group.size[1];
+/** The smallest group around a node. */
+const frameOf = (anchor) => (anchor.graph?._groups || []).filter((item) => within(item, anchor)).sort((a, b) => a.size[0] * a.size[1] - b.size[0] * b.size[1])[0];
+/** Moves the view to a node, or to the group around it. */
+export function visit(anchor, group = true) {
+  const { pos, size } = group && frameOf(anchor) || anchor, title = LiteGraph.NODE_TITLE_HEIGHT;
+  app.canvas.animateToBounds([pos[0], pos[1] - title, size[0], size[1] + title], { zoom: 0.86 });
 }
 
 /**

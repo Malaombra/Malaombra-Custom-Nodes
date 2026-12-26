@@ -1,6 +1,6 @@
 import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
-import { ask, el, find, govern, groupOf, overCanvas, panel, setValue, stepTitle, value, viewUrl, widget } from "./common.js";
+import { ask, el, find, govern, groupOf, overCanvas, panel, setValue, stepTitle, value, viewUrl, visit, widget } from "./common.js";
 import { folder, pictureGrid, readFolder, smallUrl } from "./image_folder.js";
 
 const STUDIO = "MalaombraImageStudio", RESULT = "MalaombraStudioResult", SLOTS = "MalaombraSceneReferences";
@@ -65,12 +65,12 @@ function enlarged(item, maker) {
 /** The limits of ENLARGE as buttons of the carousels: "2K" → "2K (2048 px)". */
 const LIMITS = { "2K": "2K (2048 px)", "4K": "4K (4096 px)" };
 const reached = (item, limit) => Math.max(item.width, item.height) * NEARLY > parseInt(/\((\d+)/.exec(LIMITS[limit])[1]);
-/** Enlarges to 2K or 4K in one click. The fields of the flow show what was chosen. */
-function enlargeTo(item, limit) {
+/** The buttons 2K and 4K. The fields of the flow show what was chosen. */
+function enlargeTo(event, item, limit) {
   const maker = owner("upscale", "up_to"), long = Math.max(item.width, item.height), pixels = parseInt(/\((\d+)/.exec(LIMITS[limit])[1]);
   setValue(maker, "up_to", LIMITS[limit]);
   setValue(maker, "upscale", `× ${[2, 4, 8].find((factor) => long * factor >= pixels) || 8}`);
-  return start("upscale", [item]);
+  return use(event, "upscale", [item]);
 }
 
 // -- the flows ----------------------------------------------------------------------
@@ -92,6 +92,7 @@ const RULES = {
       hidden: { negative_prompt: !negative, negative_strength: !negative } };
   },
   edit(node) {
+    fillPrompt(node);
     const { off, hidden } = RULES.generate(node);
     return { off: { ...off, cfg: off.steps }, hidden };
   },
@@ -100,7 +101,44 @@ const RULES = {
     return { off: { strength: !creative, prompt: !creative, seedvr_file: !String(value(node, "method")).startsWith("faithful") } };
   },
 };
+
+let presets = {}; // name -> text, as nodes/images/nodes.py has them
+/**
+ * A preset writes its text in the prompt, where it can be changed. What was added after the text of a preset follows to
+ * the next one; a prompt written by hand comes back with "none".
+ */
+function fillPrompt(node) {
+  const task = value(node, "task"), last = node.studioTask;
+  if (task === last || !Object.keys(presets).length) return;
+  if (task === "free edit") return setValue(node, "task", "none"); // its name until December 2026
+  node.studioTask = task;
+  const text = value(node, "prompt") || "", old = presets[last] || "", ready = presets[task] || "", mine = (node.properties ||= {});
+  let next = text;
+  if (last === undefined) next = text.trim() ? text : ready;
+  else {
+    const added = old && text.startsWith(old) ? text.slice(old.length) : null;
+    if (added === null && text.trim()) mine.malaombraOwnPrompt = text;
+    next = ready ? ready + (added || "") : mine.malaombraOwnPrompt || added?.trim() || "";
+  }
+  if (next !== text) queueMicrotask(() => setValue(node, "prompt", next)); // not in the middle of a drawing
+}
 const freshSeed = (end) => end.properties?.malaombraFreshSeed !== false;
+
+/** Says how a flow is going, in the Image Studio and on the card of the flow. */
+function report(flow, text, kind) {
+  find(STUDIO)?.studioTell(text, kind);
+  resultOf(flow)?.studioSay?.(text, kind);
+}
+/** A button of the Image Studio opens the card of a flow, with these pictures going in. With Ctrl it starts the flow. */
+function use(event, flow, items = []) {
+  const studio = find(STUDIO), end = resultOf(flow);
+  if (!end) throw new Error("This flow is not in the workflow");
+  if (items.length) readBench(studio).feed = items.map((item) => item.id);
+  if (event?.ctrlKey || event?.metaKey) return start(flow, items);
+  wake(end);
+  end.studioSay("");
+  visit(end);
+}
 
 let starting = Promise.resolve();
 /** Sends pictures to one flow. Only that flow runs. */
@@ -110,7 +148,9 @@ function start(flow, items = []) {
     if (!end) throw new Error("This flow is not in the workflow");
     wake(end);
     const larger = flow === "upscale" && owner(flow, "up_to"), size = larger && enlarged(items[0], larger);
-    if (larger && !size) return studio.studioTell(`This picture is already ${value(larger, "up_to").split(" ")[0]}: there is nothing to enlarge`);
+    if (larger && !size) return report(flow, `This picture is already ${value(larger, "up_to").split(" ")[0]}: there is nothing to enlarge`);
+    // the result will not take the place of these pictures: the same flow can be tried again on them
+    if (studio && items.length) readBench(studio).feed = items.map((item) => item.id);
     const maker = ["generate", "edit"].includes(flow) && owner(flow, "seed");
     if (maker && freshSeed(end)) setValue(maker, "seed", Math.floor(Math.random() * 0xffffffff));
     const steps = [...(items.length === 1 && items[0].steps || []), MADE[flow]];
@@ -124,7 +164,7 @@ function start(flow, items = []) {
     const request = JSON.stringify({ flow, pictures: items.map((item) => item.file), about });
     if (studio) widget(studio, "request").value = request;
     widget(end, "request").value = request;
-    if (studio) { studio.studioFlow = flow; studio.studioTell(`${FLOWS[flow]}${size ? ` · ${items[0].width}×${items[0].height} → ${size.join("×")}` : ""} · waiting…`, "work"); }
+    if (studio) { studio.studioFlow = flow; report(flow, `${FLOWS[flow]}${size ? ` · ${items[0].width}×${items[0].height} → ${size.join("×")}` : ""} · waiting…`, "work"); }
     await app.queuePrompt(0, 1, [String(end.id)]);
     const wrong = Object.values(app.lastNodeErrors || {})[0]?.errors?.[0];
     if (wrong) throw new Error([wrong.message, wrong.details].filter(Boolean).join(": "));
@@ -149,7 +189,7 @@ function readBench(node) {
     }
     // it always opens on the last picture, one at a time
     node.studioBench = { notes, compare: Boolean(saved.compare), picks: (saved.picks || []).map((id) => String(id).split("/").pop()),
-      at: { inputs: null, outputs: null }, grid: { inputs: false, outputs: false }, side: null, asking: null };
+      at: { inputs: null, outputs: null }, grid: { inputs: false, outputs: false }, feed: null, asking: null };
   }
   return node.studioBench;
 }
@@ -163,11 +203,23 @@ function currentOf(node, side) {
   const list = listOf(node, side), { at } = readBench(node);
   return list.find((item) => item.id === at[side]) || list[0];
 }
-/** The side touched last. At the beginning, the one with the newest picture. */
-function sideOf(node) {
-  const { side } = readBench(node), [mine, made] = SIDES.map((name) => folder[name][0]);
-  if (side && folder[side].length) return side;
-  return made && (!mine || made.time >= mine.time) ? "outputs" : "inputs";
+/**
+ * The pictures that go into a flow now, the same for all the flows: the selected ones, or the last one that was clicked.
+ * A button under a carousel sends its own. At the beginning, the newest of all.
+ */
+function chosen() {
+  const node = find(STUDIO);
+  if (!node) return [];
+  const all = allOf(node), bench = readBench(node), have = (ids) => (ids || []).map((id) => all.get(id)).filter(Boolean);
+  const [mine, made] = SIDES.map((side) => listOf(node, side)[0]), newest = made && (!mine || made.time >= mine.time) ? made : mine;
+  return [have(bench.feed), have(bench.picks), have([newest?.id])].find((items) => items.length) || [];
+}
+/** Empties the selection. The first picture of it stays the one that goes in. */
+function clearPicks(node) {
+  const bench = readBench(node), [first] = chosen();
+  bench.picks = [];
+  bench.feed = first ? [first.id] : null;
+  saveBench(node);
 }
 function saveBench(node) {
   const bench = readBench(node);
@@ -179,12 +231,18 @@ function saveBench(node) {
   widget(node, "state").value = JSON.stringify({ picks: bench.picks, compare: bench.compare, notes: bench.notes });
 }
 /** Puts a picture of the folder in the centre of its carousel. */
-function select(node, id) {
+function show(node, id) {
   const bench = readBench(node), side = SIDES.find((name) => folder[name].some((item) => item.id === id));
-  if (side) { bench.at[side] = id; bench.side = side; }
+  if (side) bench.at[side] = id;
   node.studioPaint();
   if (side && bench.grid[side]) node.studioReveal(side, id);
   return side;
+}
+/** The user chose this picture: it is also the one that goes into the flows, unless there is a selection. */
+function select(node, id) {
+  const bench = readBench(node);
+  bench.feed = bench.picks.length ? null : [id];
+  return show(node, id);
 }
 
 async function receive(node, files) {
@@ -239,8 +297,8 @@ function setupStudio(node) {
   const status = el("div", { className: "mlb-state" });
   const tell = (text, kind = "") => { status.textContent = text; status.className = `mlb-state ${kind}`; };
   node.studioTell = tell;
-  const attempt = (action) => async () => {
-    try { await action(); } catch (error) { node.studioFlow = null; tell(`Error: ${error.message || error}`, "bad"); }
+  const attempt = (action) => async (event) => {
+    try { await action(event); } catch (error) { node.studioFlow = null; tell(`Error: ${error.message || error}`, "bad"); }
     paint();
   };
   const button = (label, action, { main, title, off } = {}) => el("button", {
@@ -252,7 +310,7 @@ function setupStudio(node) {
   const sides = Object.fromEntries(SIDES.map((side) => {
     const parts = { head: el("div", { className: "mlb-head" }), stage: el("div", { className: "mlb-stage" }), asking: el("div", { className: "mlb-offer mlb-ask" }), about: el("div", { className: "mlb-about" }),
       tools: el("div", { className: "mlb-bar mlb-middle" }), slot: el("select"), give: el("div", { className: "mlb-bar mlb-middle" }) };
-    parts.box = el("section", { className: `mlb-side ${side}` }, parts.head, parts.stage, parts.asking, parts.about, parts.tools, parts.give);
+    parts.box = el("section", { className: `mlb-side ${side}` }, parts.head, parts.stage, el("div", { className: "mlb-over up" }, parts.asking), parts.about, parts.tools, parts.give);
     parts.grid = pictureGrid({
       current: (id) => select(node, id),
       open: (id) => { readBench(node).grid[side] = false; select(node, id); },
@@ -261,7 +319,6 @@ function setupStudio(node) {
     });
     // a click gives the keyboard to this side, so Ctrl+V and Delete arrive here and not to the canvas
     parts.box.tabIndex = -1;
-    parts.box.addEventListener("pointerdown", () => { if (sideOf(node) !== side) { readBench(node).side = side; showSide(); } }, true);
     parts.box.addEventListener("click", (event) => { if (event.target !== parts.slot) parts.box.focus({ preventScroll: true }); });
     parts.box.addEventListener("keydown", (event) => press(event, side));
     return [side, parts];
@@ -273,7 +330,6 @@ function setupStudio(node) {
     attempt(() => upload(node, [...event.dataTransfer.files]))();
   });
   const inputs = sides.inputs.box;
-  const showSide = () => { for (const side of SIDES) sides[side].box.classList.toggle("active", side === sideOf(node)); };
   inputs.addEventListener("paste", (event) => {
     const files = [...event.clipboardData?.files || []].filter((file) => file.type.startsWith("image/"));
     event.preventDefault();
@@ -287,13 +343,14 @@ function setupStudio(node) {
   });
   const offer = el("div", { className: "mlb-offer", hidden: true }, el("span", { textContent: "A picture is copied" }),
     button("Paste it here", () => paste(node), { main: true, title: "Or click the carousel and press Ctrl+V" }), button("×", () => { answered = copied.number; }, { title: "Not this one" }));
-  inputs.prepend(offer);
+  sides.inputs.head.after(el("div", { className: "mlb-over" }, offer)); // over the picture: nothing moves
   node.studioOffer = () => { offer.hidden = !copied.picture || copied.number === answered; };
 
   /** Selects pictures in order, or takes them out. With `add` nothing is taken out. */
   const pick = (ids, add = false) => {
     const bench = readBench(node), out = !add && ids.every((id) => bench.picks.includes(id));
     bench.picks = out ? bench.picks.filter((id) => !ids.includes(id)) : [...bench.picks, ...ids.filter((id) => !bench.picks.includes(id))];
+    bench.feed = bench.picks.length ? null : ids.slice(-1);
     saveBench(node);
     paint();
   };
@@ -309,6 +366,8 @@ function setupStudio(node) {
     bench.asking = null;
     try { await ask("remove", { filenames: ids }); } finally { await readFolder(); }
     bench.at[side] = next?.id || null;
+    bench.feed = (bench.feed || []).filter((id) => !ids.includes(id));
+    if (!bench.feed.length) bench.feed = next && !bench.picks.some((id) => !ids.includes(id)) ? [next.id] : null;
     saveBench(node);
     tell(ids.length > 1 ? `${ids.length} pictures are in the Recycle Bin` : "The picture is in the Recycle Bin");
   }
@@ -323,15 +382,15 @@ function setupStudio(node) {
   function menu(event, side, id) {
     const bench = readBench(node), item = allOf(node).get(id), items = targets(item), many = items.length > 1, picked = bench.picks.includes(id);
     const count = many ? ` ${items.length} pictures` : "", drafts = items.filter((other) => !other.kept).length, slots = find(SLOTS);
-    const line = (content, action, off = false) => ({ content, disabled: Boolean(off), callback: () => { attempt(action)(); } });
+    const line = (content, action, off = false) => ({ content, disabled: Boolean(off), callback: (_, __, click) => { attempt(action)(click); } });
     new LiteGraph.ContextMenu([
       line(bench.grid[side] ? "Open large" : "Show the whole folder", () => showGrid(side, !bench.grid[side])),
       line(picked ? "Take out of the selection" : "Add to the selection", () => pick([id])),
       null,
-      line(`Edit${count}`, () => start("edit", items), !resultOf("edit")),
-      line(`Join${count}`, () => start("join", items), !many || !resultOf("join")),
-      ...Object.keys(LIMITS).map((limit) => line(`Enlarge to ${limit}`, () => enlargeTo(item, limit), many || !resultOf("upscale") || reached(item, limit))),
-      line("Remove background", () => start("background", [item]), many || !resultOf("background")),
+      line(`Edit${count}`, (click) => use(click, "edit", items), !resultOf("edit")),
+      line(`Join${count}`, (click) => use(click, "join", items), !many || !resultOf("join")),
+      ...Object.keys(LIMITS).map((limit) => line(`Enlarge to ${limit}`, (click) => enlargeTo(click, item, limit), many || !resultOf("upscale") || reached(item, limit))),
+      line("Remove background", (click) => use(click, "background", [item]), many || !resultOf("background")),
       { content: "Assign to slot", disabled: many || !slots, has_submenu: true, submenu: { options: PLACES.map((place) => line(numbered(place), () => toSlot(item, place))) } },
       null,
       line(`Save${count}`, () => saveAll(items), !drafts),
@@ -348,7 +407,7 @@ function setupStudio(node) {
       ArrowLeft: go(-1), ArrowRight: go(1), Home: go(-list.length), End: go(list.length),
       ...(grid ? { ArrowUp: go(-sides[side].grid.columns()), ArrowDown: go(sides[side].grid.columns()) } : {}),
       Enter: () => bench.asking ? remove(bench.asking) : showGrid(side, !grid), " ": () => item && pick([item.id]), Delete: () => askDelete(side, targets(item)),
-      Escape: () => { if (bench.asking) bench.asking = null; else if (bench.picks.length) { bench.picks = []; saveBench(node); } else bench.grid[side] = false; },
+      Escape: () => { if (bench.asking) bench.asking = null; else if (bench.picks.length) clearPicks(node); else bench.grid[side] = false; },
       ...((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "a" ? { [event.key]: () => pick(list.map((other) => other.id), true) } : {}),
     }[event.key];
     if (!act || (event.ctrlKey || event.metaKey) && event.key.toLowerCase() !== "a") return;
@@ -376,7 +435,7 @@ function setupStudio(node) {
     const image = el("img", { src: centre ? viewUrl(item.file) : smallUrl(item), draggable: false, title: item.note || item.id });
     image.addEventListener("error", () => { readFolder().then(paint, () => {}); }, { once: true }); // it has just gone, or ComfyUI is restarting
     const box = el("div", { className: `mlb-shot ${place}`, on: {
-      click: () => { if (!centre) select(node, item.id); },
+      click: () => select(node, item.id),
       dblclick: () => { if (centre) showGrid(side, true); },
       contextmenu: (event) => { event.preventDefault(); event.stopPropagation(); select(node, item.id); menu(event, side, item.id); } } });
     // the frame has the shape of the picture, so the circle lies on its corner
@@ -386,6 +445,7 @@ function setupStudio(node) {
     if (centre && side === "outputs" && bench.compare && item.before) fit.append(slider(item));
     if (centre || order >= 0) fit.append(el("button", { type: "button", className: `mlb-pick${order >= 0 ? " on" : ""}`, title: "Click: select, in order",
       textContent: order >= 0 ? order + 1 : "", on: { click: (event) => { event.stopPropagation(); pick([item.id]); } } }));
+    if (chosen().some((other) => other.id === item.id)) fit.append(el("em", { className: "mlb-in", textContent: "input" }));
     if (centre) fit.append(four(side, true));
     return box;
   }
@@ -402,7 +462,7 @@ function setupStudio(node) {
     parts.box.classList.toggle("folder", grid);
     if (grid) {
       if (parts.stage.firstChild !== parts.grid.box) parts.stage.replaceChildren(parts.grid.box);
-      parts.grid.paint(list, { current: item.id, picks: bench.picks, used: usedPictures() });
+      parts.grid.paint(list, { current: item.id, picks: bench.picks, used: usedPictures(), feed: chosen().map((other) => other.id) });
     } else parts.stage.replaceChildren(...(item
       ? [button("‹", go(-1), { off: list.length < 2, title: "Newer" }), picture(side, list[at - 1], "aside"), picture(side, item, "centre"), picture(side, list[at + 1], "aside"),
         button("›", go(1), { off: list.length < 2, title: "Older" })]
@@ -416,16 +476,16 @@ function setupStudio(node) {
       el("span", { textContent: `Move ${asking.ids.length > 1 ? `${asking.ids.length} pictures` : asking.ids[0]} to the Recycle Bin?${busy.length ? ` In use in slot ${busy.join(", ")}.` : ""}` }),
       button("Move", () => remove(asking), { main: true }), button("Cancel", () => { bench.asking = null; })] : []));
 
-    const send = (flow) => () => start(flow, [item]);
+    const how = (what) => `${what}. Ctrl + click: starts it now, with the fields it has`;
     const off = (flow) => ({ off: !item || !resultOf(flow) });
     parts.tools.replaceChildren(
       ...(input ? [button("Load", () => picker.click(), { main: true })]
         : [button(item && !drafts ? "Saved" : drafts > 1 ? `Save ${drafts}` : "Save", () => saveAll(items),
           { off: !drafts, title: "Moves it out of the drafts, which are emptied when ComfyUI starts" })]),
-      button("Edit", send("edit"), off("edit")), ...Object.keys(LIMITS).map((limit) => {
+      button(items.length > 1 ? `Edit ${items.length}` : "Edit", (event) => use(event, "edit", items), { ...off("edit"), title: how("Opens EDIT with this picture") }), ...Object.keys(LIMITS).map((limit) => {
         const done = item && reached(item, limit);
-        return button(`Enlarge ${limit}`, () => enlargeTo(item, limit), { off: off("upscale").off || done, title: done ? `Already ${limit}` : `Enlarges to ${LIMITS[limit]} with the method chosen in ENLARGE` });
-      }), button("Remove background", send("background"), off("background")),
+        return button(`Enlarge ${limit}`, (event) => enlargeTo(event, item, limit), { off: off("upscale").off || done, title: done ? `Already ${limit}` : how(`Opens ENLARGE, ready for ${LIMITS[limit]}`) });
+      }), button("Remove background", (event) => use(event, "background", [item]), { ...off("background"), title: how("Opens REMOVE THE BACKGROUND with this picture") }),
       ...(input ? [] : [el("button", { type: "button", className: bench.compare ? "on" : "", textContent: "Before / after", disabled: !item?.before,
         title: "Shows the picture before the flow: drag the line left and right", on: { click: attempt(() => {
           bench.compare = grid || !bench.compare; // from the grid it opens the picture
@@ -449,15 +509,16 @@ function setupStudio(node) {
       ...Object.entries(LAYOUTS).map(([key, label]) => el("option", { value: key, textContent: label, selected: joiner && value(joiner, "layout") === key })));
     layout.disabled = !joiner;
     common.replaceChildren(
-      button("Generate from text", () => start("generate"), { main: true, off: !resultOf("generate") }), el("i", { className: "mlb-line" }),
+      button("Generate from text", (event) => use(event, "generate"), { main: true, off: !resultOf("generate"), title: "Opens GENERATE. Ctrl + click: starts it now" }), el("i", { className: "mlb-line" }),
       el("b", { textContent: `${picked.length} selected` }), layout,
-      button("Join selected", () => start("join", picked), { off: picked.length < 2 || !resultOf("join"), title: "Select at least two pictures" }),
-      button("Edit selected", () => start("edit", picked), { off: !picked.length || !resultOf("edit") }),
-      button("Clear selection", () => { bench.picks = []; saveBench(node); }, { off: !picked.length }),
+      button("Join selected", (event) => use(event, "join", picked), { off: picked.length < 2 || !resultOf("join"), title: "Select at least two pictures" }),
+      button("Edit selected", (event) => use(event, "edit", picked), { off: !picked.length || !resultOf("edit") }),
+      button("Clear selection", () => clearPicks(node), { off: !picked.length }),
       el("i", { className: "mlb-line" }), el("button", { type: "button", className: blurred() ? "on" : "", textContent: "Blur pictures",
-        title: "Hides the pictures behind a blur, only on this screen: the files do not change", on: { click: attempt(() => blur(!blurred())) } }));
+        title: "Hides the pictures behind a blur, only on this screen: the files do not change", on: { click: attempt(() => blur(!blurred())) } }),
+      el("small", { textContent: "Click: opens the flow · Ctrl + click: starts it" }));
     for (const side of SIDES) paintSide(side);
-    showSide();
+    for (const other of app.graph?._nodes || []) if (other.type === RESULT) other.studioRefresh?.();
     node.studioOffer();
     painted = signature();
   }
@@ -513,40 +574,54 @@ function setupSlots(node) {
 
 // -- the end of a flow ----------------------------------------------------------------
 
-/** The flows with fields of their own also start from here, next to them. */
-const STARTS = ["generate", "edit", "upscale"];
-/** What a flow would work on now: the selected pictures, or the one in the centre of the side touched last. */
-function chosen() {
-  const studio = find(STUDIO);
-  if (!studio) return [];
-  const all = allOf(studio), picked = readBench(studio).picks.map((id) => all.get(id)).filter(Boolean), item = currentOf(studio, sideOf(studio));
-  return picked.length ? picked : item ? [item] : [];
-}
+/** The card of a flow: what goes in, the button that starts it, and how it is going. */
 function setupResult(node) {
   const fresh = el("input", { type: "checkbox", on: { change: () => { (node.properties ||= {}).malaombraFreshSeed = fresh.checked; } } });
   const make = el("button", { type: "button", className: "main", on: { click: async () => {
-    const flow = value(node, "flow"), studio = find(STUDIO), items = chosen();
-    try {
-      if (flow === "generate") return await start(flow);
-      if (!items.length) throw new Error("Load a picture first");
-      await start(flow, flow === "upscale" ? items.slice(0, 1) : items);
-    } catch (error) { studio?.studioTell(`Error: ${error.message || error}`, "bad"); }
-  } } });
-  const result = el("span", { className: "mlb-about" }), seeds = el("label", {}, fresh, " new seed every time");
-  const bar = el("div", { className: "mlb-column" }, make, result, seeds);
-  panel(node, 76, el("div", { className: "mlb" }, bar));
-  node.studioRefresh = () => {
     const flow = value(node, "flow");
-    bar.hidden = !STARTS.includes(flow);
-    seeds.hidden = flow === "upscale";
+    try { await start(flow, flow === "generate" ? [] : going(flow).items); }
+    catch (error) { report(flow, `Error: ${error.message || error}`, "bad"); }
+    find(STUDIO)?.studioPaint();
+  } } });
+  const back = el("button", { type: "button", textContent: "↩ Image Studio", title: "Goes back to the carousels", on: { click: () => { const studio = find(STUDIO); if (studio) visit(studio, false); } } });
+  const feed = el("div", { className: "mlb-feed" }), caption = el("span", { className: "mlb-about" }), result = el("span", { className: "mlb-about" });
+  const seeds = el("label", {}, fresh, " new seed every time"), status = el("div", { className: "mlb-state" });
+  node.studioSay = (text, kind = "") => { status.textContent = status.title = text; status.className = `mlb-state ${kind}`; };
+  panel(node, 210, el("div", { className: "mlb mlb-card" }, feed, caption, make, result, seeds, status, back));
+
+  /** The pictures for this flow, and what stops it. */
+  function going(flow) {
+    const all = chosen(), many = all.length;
+    if (flow === "generate") return { items: [], text: "Only your text goes in" };
+    if (!many) return { items: [], text: "Load a picture in the Image Studio", stop: true };
+    if (flow === "join") return { items: all, text: many < 2 ? "Select at least two pictures" : `${many} pictures, in this order`, stop: many < 2 };
+    if (flow === "edit" && many > 6) return { items: all, text: `6 pictures at most: ${many} are selected`, stop: true };
+    if (many === 1 || flow !== "edit") return { items: all.slice(0, 1), text: `${all[0].id} · ${all[0].width}×${all[0].height}${many > 1 ? ` · only the first of ${many}` : ""}` };
+    return { items: all, text: `${many} pictures: <image1> to <image${many}>` };
+  }
+  let drawn = null;
+  node.studioRefresh = () => {
+    const flow = value(node, "flow"), { items, text, stop } = going(flow), key = JSON.stringify([flow, items.map((item) => [item.id, item.version])]);
+    if (key !== drawn) {
+      drawn = key;
+      feed.replaceChildren(...items.map((item, index) => el("div", { className: "mlb-goes", title: `${item.id}\nClick: shows it in the Image Studio`, on: { click: () => { const studio = find(STUDIO); show(studio, item.id); visit(studio, false); } } },
+        el("img", { src: smallUrl(item), draggable: false }), ...(items.length > 1 ? [el("b", { textContent: index + 1 })] : []))));
+      feed.hidden = flow === "generate";
+    }
+    caption.textContent = caption.title = text;
+    caption.classList.toggle("bad", Boolean(stop));
     make.textContent = FLOWS[flow];
+    make.disabled = Boolean(stop);
+    seeds.hidden = !["generate", "edit"].includes(flow);
     fresh.checked = freshSeed(node);
     const maker = RULES[flow] && owner(flow, flow === "upscale" ? "up_to" : "turbo");
     if (maker) govern(maker, RULES[flow]);
-    if (bar.hidden) return;
+    if (flow === "edit" && maker) fillPrompt(maker);
+    result.hidden = !["generate", "edit", "upscale"].includes(flow);
+    if (result.hidden) return;
     if (flow === "upscale") {
-      const [item] = chosen(), size = item && maker && enlarged(item, maker);
-      result.textContent = !item ? "" : size ? `${item.width}×${item.height} → ${size.join("×")}` : `${item.width}×${item.height}: nothing to enlarge`;
+      const size = items[0] && maker && enlarged(items[0], maker);
+      result.textContent = !items[0] ? "" : size ? `it becomes ${size.join("×")}` : "nothing to enlarge";
       return;
     }
     const size = owner(flow, "size") && pixels(owner(flow, "size"));
@@ -560,6 +635,7 @@ const SETUPS = { [STUDIO]: setupStudio, [SLOTS]: setupSlots, [RESULT]: setupResu
 app.registerExtension({
   name: "malaombra.images",
   beforeRegisterNodeDef(nodeType, nodeData) {
+    if (nodeData.name === "MalaombraEditInstructions") presets = nodeData.input?.required?.task?.[1]?.malaombra_texts || {};
     const setup = SETUPS[nodeData.name];
     if (!setup) return;
     const created = nodeType.prototype.onNodeCreated, configured = nodeType.prototype.onConfigure, executed = nodeType.prototype.onExecuted;
@@ -576,9 +652,12 @@ app.registerExtension({
         const { flow, file, width, height, fresh } = found, seen = studio.studioSeen ||= new Set();
         studio.studioFlow = null;
         // ComfyUI repeats its last answer when nothing changed, so "fresh" counts once
-        studio.studioTell(fresh && !seen.has(file.filename) ? `${FLOWS[flow]} · ${width}×${height}` : "Same settings, same picture: change the seed or the text");
+        report(flow, fresh && !seen.has(file.filename) ? `${FLOWS[flow]} · ${width}×${height}` : "Same settings, same picture: change the seed or the text");
         seen.add(file.filename);
-        readFolder().then(() => select(studio, file.filename), (error) => studio.studioTell(`Error: ${error.message}`, "bad"));
+        readFolder().then(() => {
+          if (flow === "generate") select(studio, file.filename); // nothing went in, so the new picture is the next to go in
+          else show(studio, file.filename);
+        }, (error) => report(flow, `Error: ${error.message}`, "bad"));
       }
       return result;
     };
@@ -601,7 +680,7 @@ app.registerExtension({
       for (const node of Object.values(prompt.output || {})) if (node.class_type === STUDIO) node.inputs.state = "";
       return prompt;
     };
-    const say = (text, kind) => { const studio = find(STUDIO); if (studio?.studioFlow) studio.studioTell(`${FLOWS[studio.studioFlow]} · ${text}`, kind); return studio; };
+    const say = (text, kind) => { const studio = find(STUDIO); if (studio?.studioFlow) report(studio.studioFlow, `${FLOWS[studio.studioFlow]} · ${text}`, kind); return studio; };
     let step = "";
     api.addEventListener("executing", ({ detail }) => { step = detail ? stepTitle(detail) : ""; if (step) say(step, "work"); });
     api.addEventListener("progress", ({ detail }) => say(`${step} ${Math.round(100 * detail.value / detail.max)}%`, "work"));
