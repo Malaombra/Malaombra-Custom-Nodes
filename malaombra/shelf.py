@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import json
 import os
 from pathlib import Path
 import re
@@ -15,7 +16,7 @@ import sys
 NAME = "Image Studio"
 INPUT, OUTPUT, DRAFTS = FOLDERS = ("Input", "Output", "Drafts")
 OLD = "malaombra"  # until December 2026 the pictures were in this folder of ComfyUI's input folder
-FORMATS = {"PNG": ".png", "JPEG": ".jpg", "WEBP": ".webp", "BMP": ".bmp", "GIF": ".gif", "TIFF": ".tif"}
+FORMATS = {"PNG": ".png", "JPEG": ".jpg", "MPO": ".jpg", "WEBP": ".webp", "BMP": ".bmp", "GIF": ".gif", "TIFF": ".tif"}
 SUFFIXES = {*FORMATS.values(), ".jpeg", ".jfif", ".tiff"}
 
 
@@ -78,16 +79,20 @@ def add(data: bytes, title: str) -> Path:
     return path
 
 
-def draft(image, made: str) -> Path:
-    """Stores the result of a flow. The same pixels keep the same file."""
-    from . import takes
+def draft(image, made: str, about: dict | None = None) -> Path:
+    """Stores the result of a flow, with a line inside the file that says how it was made. The same pixels keep the same file."""
+    from PIL.PngImagePlugin import PngInfo
+
+    from . import gallery, takes
 
     ending = f"-{takes.fingerprint(image.mul(255).round())[:16]}.png"
     for path in files():
         if path.name.endswith(ending):
             return path
     path = folder(DRAFTS) / f"{made}{ending}"
-    takes.save_frame(path, image[0])
+    note = PngInfo()
+    note.add_itxt(gallery.NOTE, json.dumps(about or {}, ensure_ascii=False))
+    takes.save_frame(path, image[0], pnginfo=note)
     return path
 
 

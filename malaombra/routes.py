@@ -7,7 +7,7 @@ from pathlib import Path
 import re
 import shutil
 
-from . import shelf
+from . import gallery, shelf
 from .takes import FOLDER
 
 SAVED = "MiniMax Studio"
@@ -81,6 +81,27 @@ def register():
             return web.FileResponse(shelf.find(request.query.get("filename")))
         except (ValueError, FileNotFoundError):
             return web.json_response({"gone": True}, status=404)
+
+    @routes.get("/malaombra/studio/list")
+    async def pictures(request):
+        return await answer(gallery.listing, request.query.get("stamp", ""))
+
+    drawing = asyncio.Semaphore(4)  # a folder opened for the first time asks for many small pictures together
+
+    @routes.get("/malaombra/studio/small")
+    async def small(request):
+        try:
+            async with drawing:
+                path = await asyncio.to_thread(gallery.small, request.query.get("filename"))
+        except (ValueError, OSError):
+            return web.json_response({"gone": True}, status=404)
+        return web.FileResponse(path, headers={"Cache-Control": "max-age=604800"})  # its address changes with the file
+
+    @routes.post("/malaombra/studio/remove")
+    async def remove(request):
+        here(request)
+        data = await request.json()
+        return await answer(gallery.remove, data.get("filenames"))
 
     @routes.post("/malaombra/studio/load")
     async def load(request):

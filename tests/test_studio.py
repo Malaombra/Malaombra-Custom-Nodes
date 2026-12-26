@@ -29,6 +29,7 @@ h3 = importlib.import_module("malaombra_pack.malaombra.h3")
 pictures = importlib.import_module("malaombra_pack.malaombra.pictures")
 library = importlib.import_module("malaombra_pack.malaombra.library")
 shelf = importlib.import_module("malaombra_pack.malaombra.shelf")
+gallery = importlib.import_module("malaombra_pack.malaombra.gallery")
 routes = importlib.import_module("malaombra_pack.malaombra.routes")
 takes = importlib.import_module("malaombra_pack.malaombra.takes")
 
@@ -424,6 +425,61 @@ class Shelf(unittest.TestCase):
                 shelf.find(name)
         with self.assertRaises(FileNotFoundError):
             shelf.find("gone.png")
+
+    def test_the_carousels_list_the_folder(self):
+        import os
+        import time
+
+        first = shelf.add(self.file((1, 2, 3)), "first")
+        if sys.platform != "win32":
+            os.utime(first, (time.time() - 60,) * 2)
+        time.sleep(0.05)
+        shelf.add(self.file((3, 2, 1), "JPEG"), "second")
+        about = {"note": "Generated → Enlarged", "seed": 7, "before": "first.png"}
+        made = shelf.draft(torch.zeros(1, 8, 12, 3), "Enlarged", about)
+        seen = gallery.listing()
+        self.assertEqual([item["filename"] for item in seen["inputs"]], ["second.jpg", "first.png"])
+        [result] = seen["outputs"]
+        self.assertLessEqual({**about, "filename": made.name, "folder": "Drafts", "width": 12, "height": 8}.items(), result.items())
+        self.assertEqual(gallery.listing(seen["stamp"]), {"stamp": seen["stamp"]})
+
+        shelf.keep(made.name)
+        saved = gallery.listing(seen["stamp"])
+        self.assertEqual((saved["outputs"][0]["folder"], saved["outputs"][0]["seed"]), ("Output", 7))
+        (shelf.folder("Output") / "FIRST.png").write_bytes(self.file((4, 4, 4)))  # the name of another picture
+        (shelf.folder("Input") / "half.png").write_bytes(self.file((5, 5, 5))[:20])  # still being copied
+        (shelf.folder("Input") / "notes.txt").write_text("no")
+        seen = gallery.listing()
+        self.assertEqual((len(seen["inputs"]), len(seen["outputs"]), seen["twins"]), (2, 1, ["FIRST.png"]))
+
+    def test_small_pictures_stay_out_of_the_folder(self):
+        import io
+        from PIL import Image
+
+        data, exif = io.BytesIO(), Image.Exif()
+        exif[274] = 6  # a phone held upright
+        Image.new("RGB", (1600, 1200), (9, 9, 9)).save(data, "JPEG", exif=exif)
+        photo = shelf.add(data.getvalue(), "phone")
+        self.addCleanup(folder_paths.set_temp_directory, folder_paths.get_temp_directory())
+        folder_paths.set_temp_directory(str(self.base / "temp"))
+        small = gallery.small(photo.name)
+        with Image.open(small) as picture:
+            self.assertEqual(picture.size, (384, 512))
+        self.assertEqual((gallery.small(photo.name), self.names()), (small, ["Input/phone.jpg"]))
+        self.assertEqual([(item["width"], item["height"]) for item in gallery.listing()["inputs"]], [(1200, 1600)])
+
+    def test_deleting_moves_to_the_recycle_bin(self):
+        moved = []
+        self.addCleanup(setattr, gallery, "recycle", gallery.recycle)
+        gallery.recycle = moved.append
+        first, second = shelf.add(self.file((1, 1, 1)), "a"), shelf.add(self.file((2, 2, 2)), "b")
+        with self.assertRaises(FileNotFoundError):
+            gallery.remove(["a.png", "gone.png"])
+        for wrong in ([], None, ["../a.png"]):
+            with self.assertRaises(ValueError):
+                gallery.remove(wrong)
+        self.assertEqual(moved, [])
+        self.assertEqual((gallery.remove(["a.png", "b.png", "a.png"]), moved), ({"removed": 2}, [first, second]))
 
     def test_the_folder_opens_on_the_picture(self):
         opened = []

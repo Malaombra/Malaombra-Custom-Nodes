@@ -172,10 +172,10 @@ def preview(path: Path) -> dict:
     return {"filename": path.name, "subfolder": FOLDER, "type": "temp"}
 
 
-def save_frame(path: Path, frame: torch.Tensor):
+def save_frame(path: Path, frame: torch.Tensor, **more):
     from PIL import Image
 
-    Image.fromarray(frame[..., :3].mul(255).round().clamp(0, 255).byte().cpu().numpy()).save(path)
+    Image.fromarray(frame[..., :3].mul(255).round().clamp(0, 255).byte().cpu().numpy()).save(path, **more)
 
 
 def load_frame(path: Path) -> torch.Tensor:

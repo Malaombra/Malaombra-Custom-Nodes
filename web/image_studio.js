@@ -1,6 +1,7 @@
 import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
 import { ask, el, find, govern, groupOf, overCanvas, panel, setValue, stepTitle, value, viewUrl, widget } from "./common.js";
+import { folder, pictureGrid, readFolder, smallUrl } from "./image_folder.js";
 
 const STUDIO = "MalaombraImageStudio", RESULT = "MalaombraStudioResult", SLOTS = "MalaombraSceneReferences";
 const FLOWS = { generate: "Generate", edit: "Edit", join: "Join", upscale: "Enlarge", background: "Background" };
@@ -22,6 +23,12 @@ const PLACES = [
 const numbered = (place) => place.kind === "frame" ? place.label() : `${place.key} · ${place.label()}`;
 
 const slotsOf = (node) => { try { return JSON.parse(value(node, "slots") || "{}"); } catch { return {}; } };
+/** Which slot of the scene has each picture. */
+function usedPictures() {
+  const node = find(SLOTS), used = new Map();
+  for (const [key, slot] of Object.entries(node ? slotsOf(node) : {})) if (slot?.file) used.set(slot.file.split("/").pop(), key);
+  return used;
+}
 function writeSlots(node, slots) {
   setValue(node, "slots", JSON.stringify(slots));
   node.studioRefresh?.();
@@ -32,7 +39,6 @@ function slotFile(name) {
   const at = name.lastIndexOf("/"), folder = at < 0 ? "" : name.slice(0, at), filename = name.slice(at + 1);
   return [HOME, "malaombra"].includes(folder) ? { filename, type: "studio" } : { filename, subfolder: folder, type: "input" };
 }
-const entry = (item) => ({ ...item, id: item.file.filename, file: { filename: item.file.filename, type: "studio" } });
 
 // -- sizes: the same sums as nodes/images/nodes.py ----------------------------------
 
@@ -129,44 +135,66 @@ function start(flow, items = []) {
 
 // -- the Image Studio ---------------------------------------------------------------
 
+/**
+ * The pictures are those of the folder. The workflow remembers only what was chosen, and where the results of an older
+ * version came from: now that is written inside each file.
+ */
 function readBench(node) {
   if (!node.studioBench) {
     let saved = {};
-    try { saved = JSON.parse(value(node, "state") || "{}"); } catch { /* a damaged list starts empty */ }
-    const listed = (items) => (items || []).filter((item) => item.file?.filename).map(entry);
-    node.studioBench = { inputs: listed(saved.inputs), outputs: listed(saved.outputs), at: { inputs: 0, outputs: 0, ...saved.at },
-      compare: Boolean(saved.compare), picks: (saved.picks || []).map((id) => String(id).split("/").pop()) };
+    try { saved = JSON.parse(value(node, "state") || "{}"); } catch { /* a damaged memory starts empty */ }
+    const notes = { ...saved.notes };
+    for (const { file, note, steps, seed, before, parts, layout } of [...saved.inputs || [], ...saved.outputs || []]) {
+      if (file?.filename && steps) notes[file.filename] = JSON.parse(JSON.stringify({ note, steps, seed, before, parts, layout }));
+    }
+    // it always opens on the last picture, one at a time
+    node.studioBench = { notes, compare: Boolean(saved.compare), picks: (saved.picks || []).map((id) => String(id).split("/").pop()),
+      at: { inputs: null, outputs: null }, grid: { inputs: false, outputs: false }, side: null, asking: null };
   }
   return node.studioBench;
 }
+const listOf = (node, side) => {
+  const { notes } = readBench(node);
+  return folder[side].map((item) => notes[item.id] && !item.steps ? { ...notes[item.id], ...item } : item);
+};
+const allOf = (node) => new Map(SIDES.flatMap((side) => listOf(node, side)).map((item) => [item.id, item]));
+/** The picture in the centre: the one chosen, or the newest. */
+function currentOf(node, side) {
+  const list = listOf(node, side), { at } = readBench(node);
+  return list.find((item) => item.id === at[side]) || list[0];
+}
+/** The side touched last. At the beginning, the one with the newest picture. */
+function sideOf(node) {
+  const { side } = readBench(node), [mine, made] = SIDES.map((name) => folder[name][0]);
+  if (side && folder[side].length) return side;
+  return made && (!mine || made.time >= mine.time) ? "outputs" : "inputs";
+}
 function saveBench(node) {
   const bench = readBench(node);
-  for (const side of SIDES) bench.at[side] = Math.max(0, Math.min(bench.at[side], bench[side].length - 1));
-  const known = new Set([...bench.inputs, ...bench.outputs].map((item) => item.id));
-  bench.picks = bench.picks.filter((id) => known.has(id));
-  widget(node, "state").value = JSON.stringify(bench);
+  if (folder.ready) {
+    const known = new Set(SIDES.flatMap((side) => folder[side]).map((item) => item.id));
+    bench.picks = bench.picks.filter((id) => known.has(id));
+    bench.notes = Object.fromEntries(Object.entries(bench.notes).filter(([id]) => known.has(id)));
+  }
+  widget(node, "state").value = JSON.stringify({ picks: bench.picks, compare: bench.compare, notes: bench.notes });
 }
-/** Puts a picture in a carousel and shows it. The same file is never listed twice. */
-function addPicture(node, side, item) {
-  const bench = readBench(node), known = bench[side].findIndex((other) => other.id === item.file.filename);
-  if (known < 0) bench[side].push(entry(item));
-  bench.at[side] = known < 0 ? bench[side].length - 1 : known;
-  saveBench(node);
+/** Puts a picture of the folder in the centre of its carousel. */
+function select(node, id) {
+  const bench = readBench(node), side = SIDES.find((name) => folder[name].some((item) => item.id === id));
+  if (side) { bench.at[side] = id; bench.side = side; }
   node.studioPaint();
-  return known < 0;
+  if (side && bench.grid[side]) node.studioReveal(side, id);
+  return side;
 }
 
-function sizeOf(file) {
-  return new Promise((resolve, reject) => {
-    const image = new Image();
-    image.onload = () => resolve({ width: image.naturalWidth, height: image.naturalHeight });
-    image.onerror = () => reject(new Error(file.filename));
-    image.src = viewUrl(file);
-  });
+async function receive(node, files) {
+  await readFolder();
+  for (const file of files) if (select(node, file.filename) === "outputs") node.studioTell("This picture was already in the results");
 }
-const receive = async (node, file) => addPicture(node, "inputs", { file, note: file.filename, ...await sizeOf(file) });
 async function upload(node, files) {
-  for (const file of files) if (file.type.startsWith("image/")) await receive(node, await ask(`load?${new URLSearchParams({ title: file.name })}`, file));
+  const stored = [];
+  for (const file of files) if (file.type.startsWith("image/")) stored.push(await ask(`load?${new URLSearchParams({ title: file.name })}`, file));
+  await receive(node, stored);
 }
 
 // -- the clipboard: the server tells whether a picture is copied, because a page inside another may not ask the browser
@@ -180,19 +208,18 @@ async function lookAtClipboard() {
 async function paste(node) {
   const { pictures } = await ask("paste", {});
   answered = copied.number;
-  for (const file of pictures) await receive(node, file);
+  await receive(node, pictures);
 }
 
 /** Takes a result out of the drafts. It is moved, not copied: there is always one file. */
-async function keep(node, item) {
-  await ask("keep", item.file);
-  item.kept = true;
-  saveBench(node);
+async function keep(items) {
+  for (const item of items) if (!item.kept) await ask("keep", item.file);
+  await readFolder();
 }
 async function assign(node, item, key) {
   const slotsNode = find(SLOTS);
   if (!slotsNode) throw new Error("Add the Scene References node");
-  await keep(node, item); // a slot keeps its picture after a restart
+  await keep([item]); // a slot keeps its picture after a restart
   const slots = slotsOf(slotsNode), before = slots[key] || {};
   slots[key] = { name: before.name || "", note: before.note || "", ...(before.face_of ? { face_of: before.face_of } : {}),
     file: `${HOME}/${item.file.filename}`, ...(item.parts > 1 ? { parts: item.parts, layout: item.layout } : {}) };
@@ -223,9 +250,20 @@ function setupStudio(node) {
   const picker = el("input", { type: "file", accept: "image/*", multiple: true, hidden: true });
   picker.addEventListener("change", attempt(async () => { await upload(node, [...picker.files]); picker.value = ""; }));
   const sides = Object.fromEntries(SIDES.map((side) => {
-    const parts = { head: el("div", { className: "mlb-head" }), stage: el("div", { className: "mlb-stage" }), about: el("div", { className: "mlb-about" }),
+    const parts = { head: el("div", { className: "mlb-head" }), stage: el("div", { className: "mlb-stage" }), asking: el("div", { className: "mlb-offer mlb-ask" }), about: el("div", { className: "mlb-about" }),
       tools: el("div", { className: "mlb-bar mlb-middle" }), slot: el("select"), give: el("div", { className: "mlb-bar mlb-middle" }) };
-    parts.box = el("section", { className: `mlb-side ${side}` }, parts.head, parts.stage, parts.about, parts.tools, parts.give);
+    parts.box = el("section", { className: `mlb-side ${side}` }, parts.head, parts.stage, parts.asking, parts.about, parts.tools, parts.give);
+    parts.grid = pictureGrid({
+      current: (id) => select(node, id),
+      open: (id) => { readBench(node).grid[side] = false; select(node, id); },
+      pick: (ids, add) => pick(ids, add),
+      menu: (event, id) => { select(node, id); menu(event, side, id); },
+    });
+    // a click gives the keyboard to this side, so Ctrl+V and Delete arrive here and not to the canvas
+    parts.box.tabIndex = -1;
+    parts.box.addEventListener("pointerdown", () => { if (sideOf(node) !== side) { readBench(node).side = side; showSide(); } }, true);
+    parts.box.addEventListener("click", (event) => { if (event.target !== parts.slot) parts.box.focus({ preventScroll: true }); });
+    parts.box.addEventListener("keydown", (event) => press(event, side));
     return [side, parts];
   }));
   sides.inputs.box.addEventListener("dragover", (event) => { event.preventDefault(); event.stopPropagation(); });
@@ -234,10 +272,8 @@ function setupStudio(node) {
     event.stopPropagation();
     attempt(() => upload(node, [...event.dataTransfer.files]))();
   });
-  // a click on the carousel gives it the keyboard, so Ctrl+V arrives here and not to the canvas
   const inputs = sides.inputs.box;
-  inputs.tabIndex = -1;
-  inputs.addEventListener("click", (event) => { if (event.target !== sides.inputs.slot) inputs.focus({ preventScroll: true }); });
+  const showSide = () => { for (const side of SIDES) sides[side].box.classList.toggle("active", side === sideOf(node)); };
   inputs.addEventListener("paste", (event) => {
     const files = [...event.clipboardData?.files || []].filter((file) => file.type.startsWith("image/"));
     event.preventDefault();
@@ -254,12 +290,73 @@ function setupStudio(node) {
   inputs.prepend(offer);
   node.studioOffer = () => { offer.hidden = !copied.picture || copied.number === answered; };
 
-  const pick = (id) => {
-    const bench = readBench(node);
-    bench.picks = bench.picks.includes(id) ? bench.picks.filter((other) => other !== id) : [...bench.picks, id];
+  /** Selects pictures in order, or takes them out. With `add` nothing is taken out. */
+  const pick = (ids, add = false) => {
+    const bench = readBench(node), out = !add && ids.every((id) => bench.picks.includes(id));
+    bench.picks = out ? bench.picks.filter((id) => !ids.includes(id)) : [...bench.picks, ...ids.filter((id) => !bench.picks.includes(id))];
     saveBench(node);
     paint();
   };
+  /** As in a folder: an action on a selected picture is for the whole selection. */
+  function targets(item) {
+    const { picks } = readBench(node), all = allOf(node);
+    return !item ? [] : picks.includes(item.id) ? picks.map((id) => all.get(id)).filter(Boolean) : [item];
+  }
+  const askDelete = (side, items) => { readBench(node).asking = items.length ? { side, ids: items.map((item) => item.id) } : null; };
+  async function remove({ side, ids }) {
+    const bench = readBench(node), list = listOf(node, side), at = list.indexOf(list.find((item) => item.id === currentOf(node, side)?.id));
+    const next = list.slice(at).find((item) => !ids.includes(item.id)) || list.slice(0, at).reverse().find((item) => !ids.includes(item.id));
+    bench.asking = null;
+    try { await ask("remove", { filenames: ids }); } finally { await readFolder(); }
+    bench.at[side] = next?.id || null;
+    saveBench(node);
+    tell(ids.length > 1 ? `${ids.length} pictures are in the Recycle Bin` : "The picture is in the Recycle Bin");
+  }
+  async function saveAll(items) {
+    const drafts = items.filter((item) => !item.kept);
+    await keep(drafts);
+    tell(drafts.length > 1 ? `${drafts.length} pictures saved in ${HOME}/Output` : `Saved in ${HOME}/Output: ${drafts[0].id}`);
+  }
+  const toSlot = async (item, place) => { await assign(node, item, place.key); tell(`Assigned to ${numbered(place)}`); };
+  const showGrid = (side, on) => { readBench(node).grid[side] = on; paint(); if (on) sides[side].grid.reveal(currentOf(node, side)?.id); };
+
+  function menu(event, side, id) {
+    const bench = readBench(node), item = allOf(node).get(id), items = targets(item), many = items.length > 1, picked = bench.picks.includes(id);
+    const count = many ? ` ${items.length} pictures` : "", drafts = items.filter((other) => !other.kept).length, slots = find(SLOTS);
+    const line = (content, action, off = false) => ({ content, disabled: Boolean(off), callback: () => { attempt(action)(); } });
+    new LiteGraph.ContextMenu([
+      line(bench.grid[side] ? "Open large" : "Show the whole folder", () => showGrid(side, !bench.grid[side])),
+      line(picked ? "Take out of the selection" : "Add to the selection", () => pick([id])),
+      null,
+      line(`Edit${count}`, () => start("edit", items), !resultOf("edit")),
+      line(`Join${count}`, () => start("join", items), !many || !resultOf("join")),
+      ...Object.keys(LIMITS).map((limit) => line(`Enlarge to ${limit}`, () => enlargeTo(item, limit), many || !resultOf("upscale") || reached(item, limit))),
+      line("Remove background", () => start("background", [item]), many || !resultOf("background")),
+      { content: "Assign to slot", disabled: many || !slots, has_submenu: true, submenu: { options: PLACES.map((place) => line(numbered(place), () => toSlot(item, place))) } },
+      null,
+      line(`Save${count}`, () => saveAll(items), !drafts),
+      line("Show in the folder", () => ask("open", item.file)),
+      line(`Delete${count}`, () => askDelete(side, items)),
+    ], { event, className: "dark", title: many ? `${items.length} selected` : id });
+  }
+  /** The keys of a folder. The others go on to ComfyUI. */
+  function press(event, side) {
+    if (/^(INPUT|SELECT|TEXTAREA)$/.test(event.target.tagName)) return;
+    const bench = readBench(node), list = listOf(node, side), item = currentOf(node, side), at = list.findIndex((other) => other.id === item?.id), grid = bench.grid[side];
+    const go = (step) => () => { const next = list[Math.max(0, Math.min(list.length - 1, at + step))]; if (next) select(node, next.id); };
+    const act = {
+      ArrowLeft: go(-1), ArrowRight: go(1), Home: go(-list.length), End: go(list.length),
+      ...(grid ? { ArrowUp: go(-sides[side].grid.columns()), ArrowDown: go(sides[side].grid.columns()) } : {}),
+      Enter: () => bench.asking ? remove(bench.asking) : showGrid(side, !grid), " ": () => item && pick([item.id]), Delete: () => askDelete(side, targets(item)),
+      Escape: () => { if (bench.asking) bench.asking = null; else if (bench.picks.length) { bench.picks = []; saveBench(node); } else bench.grid[side] = false; },
+      ...((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "a" ? { [event.key]: () => pick(list.map((other) => other.id), true) } : {}),
+    }[event.key];
+    if (!act || (event.ctrlKey || event.metaKey) && event.key.toLowerCase() !== "a") return;
+    event.preventDefault();
+    event.stopPropagation(); // or Delete would delete this node
+    attempt(act)();
+  }
+
   /** The picture before the flow, over the left part of the result. The line follows the mouse while the button is held. */
   function slider(item) {
     const before = el("img", { src: viewUrl({ filename: item.before, type: "studio" }), draggable: false });
@@ -273,66 +370,80 @@ function setupStudio(node) {
     place(node.studioSplit ?? 0.5);
     return layer;
   }
-  function picture(side, index, place) {
-    const bench = readBench(node), item = bench[side][index];
+  function picture(side, item, place) {
     if (!item) return el("div", { className: `mlb-shot ${place}` });
-    const order = bench.picks.indexOf(item.id);
-    const image = el("img", { src: viewUrl(item.file), draggable: false, title: item.note || "" });
-    // a draft does not survive a restart of ComfyUI: it leaves the list by itself
-    image.addEventListener("error", async () => {
-      const answer = await api.fetchApi(`/malaombra/studio/picture?${new URLSearchParams({ filename: item.file.filename })}`).then((reply) => reply.json()).catch(() => null);
-      if (!answer?.gone) return; // ComfyUI is closed, restarting or not updated yet: nothing is lost
-      bench[side] = bench[side].filter((other) => other !== item);
-      saveBench(node);
-      paint();
-    }, { once: true });
-    const compare = side === "outputs" && place === "centre" && bench.compare && item.before;
-    const box = el("div", { className: `mlb-shot ${place}`, on: { click: () => { bench.at[side] = index; saveBench(node); paint(); } } });
+    const bench = readBench(node), order = bench.picks.indexOf(item.id), centre = place === "centre";
+    const image = el("img", { src: centre ? viewUrl(item.file) : smallUrl(item), draggable: false, title: item.note || item.id });
+    image.addEventListener("error", () => { readFolder().then(paint, () => {}); }, { once: true }); // it has just gone, or ComfyUI is restarting
+    const box = el("div", { className: `mlb-shot ${place}`, on: {
+      click: () => { if (!centre) select(node, item.id); },
+      dblclick: () => { if (centre) showGrid(side, true); },
+      contextmenu: (event) => { event.preventDefault(); event.stopPropagation(); select(node, item.id); menu(event, side, item.id); } } });
     // the frame has the shape of the picture, so the circle lies on its corner
     const fit = el("div", { className: "mlb-fit" }, image);
     fit.style.setProperty("--shape", (item.width || 1) / (item.height || 1));
     box.append(fit);
-    if (compare) fit.append(slider(item));
-    if (place === "centre" || order >= 0) fit.append(el("button", { type: "button", className: `mlb-pick${order >= 0 ? " on" : ""}`, title: "Click: select, in order",
-      textContent: order >= 0 ? order + 1 : "", on: { click: (event) => { event.stopPropagation(); pick(item.id); } } }));
+    if (centre && side === "outputs" && bench.compare && item.before) fit.append(slider(item));
+    if (centre || order >= 0) fit.append(el("button", { type: "button", className: `mlb-pick${order >= 0 ? " on" : ""}`, title: "Click: select, in order",
+      textContent: order >= 0 ? order + 1 : "", on: { click: (event) => { event.stopPropagation(); pick([item.id]); } } }));
+    if (centre) fit.append(four(side, true));
     return box;
   }
+  /** The button with four squares: from one picture to the whole folder. In the grid it goes back. */
+  const four = (side, open) => el("button", { type: "button", className: `mlb-four${open ? "" : " back"}`, title: open ? "Show the whole folder" : "Back to one picture",
+    on: { click: (event) => { event.stopPropagation(); showGrid(side, open); }, dblclick: (event) => event.stopPropagation() } }, ...Array.from({ length: open ? 4 : 1 }, () => el("i")));
+
   function paintSide(side) {
-    const parts = sides[side], bench = readBench(node), list = bench[side], at = bench.at[side], item = list[at], input = side === "inputs";
-    const go = (step) => () => { bench.at[side] = (at + step + list.length) % list.length; saveBench(node); };
-    parts.head.replaceChildren(el("b", { textContent: (input ? "Your pictures" : "Results") }), el("span", { textContent: list.length ? `${at + 1}/${list.length}` : "" }));
-    parts.stage.replaceChildren(...(item
-      ? [button("‹", go(-1), { off: list.length < 2 }), picture(side, at - 1, "aside"), picture(side, at, "centre"), picture(side, at + 1, "aside"), button("›", go(1), { off: list.length < 2 })]
-      : [el("p", { textContent: (input ? "Load a picture, drop it here, or click here and press Ctrl+V" : "The results appear here") })]));
-    parts.about.textContent = item ? [item.note, `${item.width}×${item.height}`, item.seed !== undefined && `seed ${item.seed}`, item.parts > 1 && `${item.parts} joined`].filter(Boolean).join(" · ") : "";
+    const parts = sides[side], bench = readBench(node), list = listOf(node, side), item = currentOf(node, side), at = list.indexOf(item), input = side === "inputs";
+    const grid = bench.grid[side] && list.length > 0, items = targets(item), drafts = items.filter((other) => !other.kept).length;
+    const go = (step) => () => { select(node, list[(at + step + list.length) % list.length].id); };
+    parts.head.replaceChildren(el("b", { textContent: input ? "Your pictures" : "Results" }),
+      el("span", { textContent: !list.length ? "" : grid ? `${list.length} pictures` : `${at + 1}/${list.length}` }), ...(grid ? [parts.grid.zoom, four(side, false)] : []));
+    parts.box.classList.toggle("folder", grid);
+    if (grid) {
+      if (parts.stage.firstChild !== parts.grid.box) parts.stage.replaceChildren(parts.grid.box);
+      parts.grid.paint(list, { current: item.id, picks: bench.picks, used: usedPictures() });
+    } else parts.stage.replaceChildren(...(item
+      ? [button("‹", go(-1), { off: list.length < 2, title: "Newer" }), picture(side, list[at - 1], "aside"), picture(side, item, "centre"), picture(side, list[at + 1], "aside"),
+        button("›", go(1), { off: list.length < 2, title: "Older" })]
+      : [el("p", { textContent: folder.problem || (!folder.ready ? "Reading the folder…" : input ? "Load a picture, drop it here, or click here and press Ctrl+V" : "The results appear here") })]));
+    parts.about.textContent = item ? [item.note || item.id, `${item.width}×${item.height}`, item.seed !== undefined && `seed ${item.seed}`, item.parts > 1 && `${item.parts} joined`]
+      .filter(Boolean).join(" · ") : "";
+
+    const asking = bench.asking?.side === side && bench.asking, used = usedPictures(), busy = asking && asking.ids.filter((id) => used.has(id)).map((id) => used.get(id));
+    parts.asking.hidden = !asking;
+    parts.asking.replaceChildren(...(asking ? [
+      el("span", { textContent: `Move ${asking.ids.length > 1 ? `${asking.ids.length} pictures` : asking.ids[0]} to the Recycle Bin?${busy.length ? ` In use in slot ${busy.join(", ")}.` : ""}` }),
+      button("Move", () => remove(asking), { main: true }), button("Cancel", () => { bench.asking = null; })] : []));
+
     const send = (flow) => () => start(flow, [item]);
     const off = (flow) => ({ off: !item || !resultOf(flow) });
     parts.tools.replaceChildren(
       ...(input ? [button("Load", () => picker.click(), { main: true })]
-        : [button(item?.kept ? "Saved" : "Save", async () => { await keep(node, item); tell(`Saved in ${HOME}/Output: ${item.file.filename}`); },
-          { off: !item || item.kept, title: "Moves it out of the drafts, which are emptied when ComfyUI starts" })]),
+        : [button(item && !drafts ? "Saved" : drafts > 1 ? `Save ${drafts}` : "Save", () => saveAll(items),
+          { off: !drafts, title: "Moves it out of the drafts, which are emptied when ComfyUI starts" })]),
       button("Edit", send("edit"), off("edit")), ...Object.keys(LIMITS).map((limit) => {
         const done = item && reached(item, limit);
         return button(`Enlarge ${limit}`, () => enlargeTo(item, limit), { off: off("upscale").off || done, title: done ? `Already ${limit}` : `Enlarges to ${LIMITS[limit]} with the method chosen in ENLARGE` });
       }), button("Remove background", send("background"), off("background")),
       ...(input ? [] : [el("button", { type: "button", className: bench.compare ? "on" : "", textContent: "Before / after", disabled: !item?.before,
-        title: "Shows the picture before the flow: drag the line left and right", on: { click: attempt(() => { bench.compare = !bench.compare; saveBench(node); }) } })]),
+        title: "Shows the picture before the flow: drag the line left and right", on: { click: attempt(() => {
+          bench.compare = grid || !bench.compare; // from the grid it opens the picture
+          bench.grid[side] = false;
+          saveBench(node);
+        }) } })]),
       button("Open folder", () => ask("open", item ? item.file : {}), { title: "Shows this picture in its folder" }),
-      button("×", () => { bench[side] = list.filter((other) => other !== item); saveBench(node); }, { off: !item, title: "Remove from the list" }));
+      button(items.length > 1 ? `Delete ${items.length}` : "Delete", () => askDelete(side, items), { off: !item, title: "Moves it to the Recycle Bin" }));
     if (document.activeElement !== parts.slot) {
       const slotsNode = find(SLOTS), slots = slotsNode ? slotsOf(slotsNode) : {}, chosen = parts.slot.value || "1";
       parts.slot.replaceChildren(...PLACES.map((place) => el("option", { value: place.key, selected: place.key === chosen,
         textContent: numbered(place) + (slots[place.key]?.file ? ` (full)` : "") })));
       parts.slot.value = chosen;
-      parts.give.replaceChildren(parts.slot, button("Assign to this slot", async () => {
-        await assign(node, item, parts.slot.value);
-        tell(`Assigned to ${numbered(PLACES.find((place) => place.key === parts.slot.value))}`);
-      }, { main: true, off: !item || !slotsNode }));
+      parts.give.replaceChildren(parts.slot, button("Assign to this slot", () => toSlot(item, PLACES.find((place) => place.key === parts.slot.value)), { main: true, off: !item || !slotsNode }));
     }
   }
   function paint() {
-    const bench = readBench(node), all = new Map([...bench.inputs, ...bench.outputs].map((item) => [item.id, item]));
-    const picked = bench.picks.map((id) => all.get(id)).filter(Boolean);
+    const bench = readBench(node), all = allOf(node), picked = bench.picks.map((id) => all.get(id)).filter(Boolean);
     const joiner = owner("join", "layout");
     const layout = el("select", { on: { change: () => { setValue(joiner, "layout", layout.value); paint(); } } },
       ...Object.entries(LAYOUTS).map(([key, label]) => el("option", { value: key, textContent: label, selected: joiner && value(joiner, "layout") === key })));
@@ -346,13 +457,15 @@ function setupStudio(node) {
       el("i", { className: "mlb-line" }), el("button", { type: "button", className: blurred() ? "on" : "", textContent: "Blur pictures",
         title: "Hides the pictures behind a blur, only on this screen: the files do not change", on: { click: attempt(() => blur(!blurred())) } }));
     for (const side of SIDES) paintSide(side);
+    showSide();
     node.studioOffer();
     painted = signature();
   }
-  const signature = () => JSON.stringify([value(node, "state"), Object.keys(FLOWS).map((flow) => Boolean(resultOf(flow))), value(find(SLOTS) || node, "slots"),
+  const signature = () => JSON.stringify([folder.stamp, folder.problem, value(node, "state"), Object.keys(FLOWS).map((flow) => Boolean(resultOf(flow))), value(find(SLOTS) || node, "slots"),
     value(owner("join", "layout") || node, "layout")]);
   let painted = "";
   node.studioPaint = paint;
+  node.studioReveal = (side, id) => sides[side].grid.reveal(id);
   node.studioRefresh = () => { if (signature() !== painted) paint(); };
   panel(node, 560, el("div", { className: "mlb mlb-studio" }, common, el("div", { className: "mlb-sides" }, sides.inputs.box, sides.outputs.box), status, picker));
   paint();
@@ -402,13 +515,12 @@ function setupSlots(node) {
 
 /** The flows with fields of their own also start from here, next to them. */
 const STARTS = ["generate", "edit", "upscale"];
-/** What a flow would work on now: the selected pictures, or the one in the centre. */
+/** What a flow would work on now: the selected pictures, or the one in the centre of the side touched last. */
 function chosen() {
   const studio = find(STUDIO);
   if (!studio) return [];
-  const bench = readBench(studio), all = new Map([...bench.inputs, ...bench.outputs].map((item) => [item.id, item]));
-  const picked = bench.picks.map((id) => all.get(id)).filter(Boolean), centre = bench.outputs[bench.at.outputs] || bench.inputs[bench.at.inputs];
-  return picked.length ? picked : centre ? [centre] : [];
+  const all = allOf(studio), picked = readBench(studio).picks.map((id) => all.get(id)).filter(Boolean), item = currentOf(studio, sideOf(studio));
+  return picked.length ? picked : item ? [item] : [];
 }
 function setupResult(node) {
   const fresh = el("input", { type: "checkbox", on: { change: () => { (node.properties ||= {}).malaombraFreshSeed = fresh.checked; } } });
@@ -461,10 +573,12 @@ app.registerExtension({
     if (nodeData.name === RESULT) nodeType.prototype.onExecuted = function (output) {
       const result = executed?.apply(this, arguments), found = output?.malaombra_picture?.[0], studio = find(STUDIO);
       if (found && studio) {
-        const { flow, ...item } = found;
-        const added = addPicture(studio, "outputs", item);
+        const { flow, file, width, height, fresh } = found, seen = studio.studioSeen ||= new Set();
         studio.studioFlow = null;
-        studio.studioTell(added ? `${FLOWS[flow]} · ${item.width}×${item.height}` : "Same settings, same picture: change the seed or the text");
+        // ComfyUI repeats its last answer when nothing changed, so "fresh" counts once
+        studio.studioTell(fresh && !seen.has(file.filename) ? `${FLOWS[flow]} · ${width}×${height}` : "Same settings, same picture: change the seed or the text");
+        seen.add(file.filename);
+        readFolder().then(() => select(studio, file.filename), (error) => studio.studioTell(`Error: ${error.message}`, "bad"));
       }
       return result;
     };
@@ -495,5 +609,15 @@ app.registerExtension({
     api.addEventListener("execution_interrupted", () => { const studio = say("Stop"); if (studio) studio.studioFlow = null; });
     setInterval(() => { for (const node of app.graph?._nodes || []) if (SETUPS[node.type]) node.studioRefresh?.(); }, 1500);
     setInterval(lookAtClipboard, 2000);
+    let twins = "";
+    async function lookAtFolder() {
+      const studio = find(STUDIO);
+      if (document.visibilityState !== "visible" || !studio) return;
+      await readFolder().catch(() => {});
+      studio.studioRefresh();
+      if (folder.twins.join() !== twins && folder.twins.length) studio.studioTell(`Not shown, because another picture has the same name: ${folder.twins.join(", ")}. Rename it in the folder`, "bad");
+      twins = folder.twins.join();
+    }
+    setInterval(lookAtFolder, 2500);
   },
 });
