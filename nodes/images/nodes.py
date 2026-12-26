@@ -5,6 +5,7 @@ The flows are subgraphs of the workflow. Only what ComfyUI has no node for is he
 from __future__ import annotations
 
 import json
+import math
 import re
 
 import folder_paths
@@ -56,13 +57,37 @@ TASKS = {
         "Create one single cinematic photograph, not a grid, with the people and the place of the input images. Keep the exact face, "
         "hair and clothes of each person. Only one single view of the place is shown. Realistic scale and contact shadows."),
 }
-WIDE_TASKS = ("character sheet", "place, four angles", "place, one view", "scene with the input pictures")
+WIDE, TALL = "16:9 landscape", "9:16 portrait"
+# with the automatic shape these make a picture of another kind; the others keep the size of the base picture
+TASK_SHAPES = {"character sheet": WIDE, "full body, one view": TALL, "place, four angles": WIDE, "place, one view": WIDE, "scene with the input pictures": WIDE}
+PRESET_START = 40  # letters: a prompt that begins like a preset still is that preset, also when the rest was changed
+
+MOST_PICTURES = 6
+NO_BASE = "none: a new picture"
+BASES = [*(str(number) for number in range(1, MOST_PICTURES + 1)), NO_BASE]
+BASE_HELP = ("With several pictures: the number of the one to edit. The result has its size, and the model is told to change that one and to take "
+             "from the others only what you ask")
 
 
-def picture_size(shape, size, width, height, automatic=(1, 1)) -> tuple[int, int]:
+def base_of(count: int, base: str):
+    """The place of the base picture among `count`, or None. A picture alone is always the base; a number too high means the first."""
+    if count < 2:
+        return 0
+    if base == NO_BASE:
+        return None
+    return int(base) - 1 if int(base) <= count else 0
+
+
+def work_size(width: int, height: int) -> tuple[int, int]:
+    """A size where the models work well, with the shape of a picture: at least one megapixel, at most 2048 pixels on the long side."""
+    scale = min(max(1.0, math.sqrt(1024 * 1024 / (width * height))), 2048 / max(width, height))
+    return tuple(max(256, int(side * scale / 16 + 0.5) * 16) for side in (width, height))
+
+
+def picture_size(shape, size, width, height) -> tuple[int, int]:
     if shape == CUSTOM:
         return width // 16 * 16, height // 16 * 16
-    a, b = automatic if shape == AUTO else SHAPES[shape]
+    a, b = SHAPES[shape]
     long = int(size.split()[0])  # the panel shows the same numbers: keep the two alike
     short = max(256, int(long * min(a, b) / max(a, b) / 16 + 0.5) * 16)
     return (long, short) if a >= b else (short, long)
@@ -204,17 +229,27 @@ class EditInstructions(io.ComfyNode):
             node_id="MalaombraEditInstructions", display_name="Edit Instructions", category=STEPS,
             description="The request for the edit. A preset only writes its text in the prompt, where you can change it.",
             inputs=[
-                io.Combo.Input("task", display_name="preset", options=list(TASKS), default=FREE, extra_dict={"malaombra_texts": TASKS},
+                io.Combo.Input("task", display_name="preset", options=list(TASKS), default=FREE, extra_dict={"malaombra_texts": TASKS, "malaombra_shapes": TASK_SHAPES},
                                tooltip="Writes a ready text in the prompt. With 'none' you write all of it"),
                 io.String.Input("prompt", multiline=True, default="",
-                                tooltip="What the model reads: all of it is yours to change. The pictures are <image1>, <image2>...")],
+                                tooltip="What the model reads: all of it is yours to change. The pictures are <image1>, <image2>..."),
+                Pictures.Input("pictures", optional=True, tooltip="With several pictures and no preset, the model is told which one is the base"),
+                io.Combo.Input("base", options=BASES, default="1", tooltip=BASE_HELP)],
             outputs=[io.String.Output(display_name="text"), io.String.Output(display_name="task")])
 
     @classmethod
-    def execute(cls, task, prompt) -> io.NodeOutput:
+    def execute(cls, task, prompt, base="1", pictures=None) -> io.NodeOutput:
         text = prompt.strip() or TASKS[task]
         if not text:
             raise ValueError("Write what to change in the prompt, or choose a preset")
+        if not text.startswith(TASKS[task][:PRESET_START]):
+            task = FREE  # the text of the preset was replaced: this is an edit like the others
+        count = len(pictures or [])
+        base = base_of(count, base)
+        if task == FREE and count > 1 and base is not None:
+            others = ", ".join(f"<image{number}>" for number in range(1, count + 1) if number != base + 1)
+            text = (f"Edit <image{base + 1}>: it is the base picture. Keep its framing, its background and everything that the request does not change. "
+                    f"From {others} take only what the request asks for.\n\n{text}")
         return io.NodeOutput(text, task)
 
 
@@ -225,27 +260,56 @@ class PictureSize(io.ComfyNode):
             node_id="MalaombraPictureSize", display_name="Picture Size", category=STEPS,
             description="Turns a shape and a size into pixels.",
             inputs=[
-                Pictures.Input("pictures", optional=True, tooltip="With the automatic shape, the first picture gives the shape"),
-                io.String.Input("task", optional=True, force_input=True, tooltip="With the automatic shape, some tasks have a shape of their own"),
-                io.Combo.Input("shape", options=[AUTO, *SHAPES, CUSTOM], default="1:1 square"),
+                io.Combo.Input("shape", options=[*SHAPES, CUSTOM], default="1:1 square"),
                 io.Combo.Input("size", options=SIZES, default="1280 px", tooltip="Pixels of the long side. The shape gives the other one"),
                 io.Int.Input("width", default=1344, min=256, max=4096, step=16, tooltip="Only with the shape 'width × height'"),
                 io.Int.Input("height", default=768, min=256, max=4096, step=16, tooltip="Only with the shape 'width × height'")],
             outputs=[io.Int.Output(display_name="width"), io.Int.Output(display_name="height")])
 
     @classmethod
-    def execute(cls, shape, size, width, height, pictures=None, task="") -> io.NodeOutput:
-        automatic = (1, 1)
-        if task in WIDE_TASKS:
-            automatic = (16, 9)
-        elif (task or "").startswith("full body"):
-            automatic = (9, 16)
-        elif pictures:
-            automatic = (pictures[0].shape[2], pictures[0].shape[1])
-        return io.NodeOutput(*picture_size(shape, size, width, height, automatic))
+    def execute(cls, shape, size, width, height) -> io.NodeOutput:
+        return io.NodeOutput(*picture_size(shape, size, width, height))
 
 
-MOST_PICTURES = 6
+class EditSize(io.ComfyNode):
+    @classmethod
+    def define_schema(cls):
+        return io.Schema(
+            node_id="MalaombraEditSize", display_name="Size of the Edit", category=STEPS,
+            description="An edit has the size of its base picture. The model works at a size that suits it, and 'Exact Size' brings the result back.",
+            inputs=[
+                Pictures.Input("pictures"),
+                io.String.Input("task", force_input=True, tooltip="With the automatic shape, some presets have a shape of their own"),
+                io.Combo.Input("base", options=BASES, default="1", tooltip=BASE_HELP),
+                io.Combo.Input("shape", options=[AUTO, *SHAPES, CUSTOM], default=AUTO,
+                               tooltip="Automatic: exactly the size of the base picture. Presets that make a sheet or a new view have their own shape"),
+                io.Combo.Input("size", options=SIZES, default="1536 px", tooltip="Pixels of the long side, when the size is not that of the base picture"),
+                io.Int.Input("width", default=1344, min=256, max=4096, step=16, tooltip="Only with the shape 'width × height'"),
+                io.Int.Input("height", default=768, min=256, max=4096, step=16, tooltip="Only with the shape 'width × height'")],
+            outputs=[io.Int.Output(display_name="width"), io.Int.Output(display_name="height"),
+                     io.Int.Output(display_name="exact width"), io.Int.Output(display_name="exact height")])
+
+    @classmethod
+    def execute(cls, pictures, task, base, shape, size, width, height) -> io.NodeOutput:
+        if shape == AUTO and task not in TASK_SHAPES:
+            picture = pictures[base_of(len(pictures), base) or 0]
+            exact = picture.shape[2], picture.shape[1]
+            return io.NodeOutput(*work_size(*exact), *exact)
+        return io.NodeOutput(*picture_size(TASK_SHAPES[task] if shape == AUTO else shape, size, width, height), 0, 0)
+
+
+class ExactSize(io.ComfyNode):
+    @classmethod
+    def define_schema(cls):
+        return io.Schema(
+            node_id="MalaombraExactSize", display_name="Exact Size", category=STEPS,
+            description="Brings a picture to these pixels. With 0 it stays as it is.",
+            inputs=[io.Image.Input("image"), io.Int.Input("width", force_input=True), io.Int.Input("height", force_input=True)],
+            outputs=[io.Image.Output(display_name="image")])
+
+    @classmethod
+    def execute(cls, image, width, height) -> io.NodeOutput:
+        return io.NodeOutput(resize(image, width, height) if width and height else image)
 
 
 class SplitPictures(io.ComfyNode):
@@ -635,6 +699,6 @@ class StudioResult(io.ComfyNode):
 
 
 NODE_CLASS_MAPPINGS = {node.define_schema().node_id: node for node in (
-    ImageStudio, StudioInput, StudioStart, StudioResult, LoadModel, LoadText, LoadVae, LoadTools, QwenTurboFile, ApplyLoras, EditInstructions, PictureSize,
+    ImageStudio, StudioInput, StudioStart, StudioResult, LoadModel, LoadText, LoadVae, LoadTools, QwenTurboFile, ApplyLoras, EditInstructions, PictureSize, EditSize, ExactSize,
     SplitPictures, ReferenceBoard, PlainBackground, EnlargeSize, ResizePicture, RtxEnlarge, LoadSeedvr, FreeMemory, ChooseMethod, ChooseEditor, ReadForH3, FaceCloseUp)}
 NODE_DISPLAY_NAME_MAPPINGS = {name: node.define_schema().display_name for name, node in NODE_CLASS_MAPPINGS.items()}

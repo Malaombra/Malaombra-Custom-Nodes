@@ -326,7 +326,6 @@ class Nodes(unittest.TestCase):
     def test_picture_sizes(self):
         images = load_nodes("images")
         self.assertEqual(images.picture_size(images.CUSTOM, "", 1000, 777), (992, 768))
-        self.assertEqual(images.picture_size(images.AUTO, "1536 px", 0, 0, (600, 900)), (1024, 1536))
         self.assertEqual([images.picture_size("16:9 landscape", size, 0, 0) for size in images.SIZES],
                          [(1024, 576), (1280, 720), (1536, 864), (1920, 1088), (2048, 1152)])
         for shape, (a, b) in pictures.SHAPES.items():
@@ -353,21 +352,54 @@ class Nodes(unittest.TestCase):
     def test_the_steps_of_the_flows(self):
         images = load_nodes("images")
         tall = torch.zeros(1, 600, 400, 3)
-        size = lambda **given: tuple(images.PictureSize.execute(images.AUTO, "1280 px", 0, 0, **given).result)
-        self.assertGreater(*size(pictures=[tall], task="character sheet"))
-        self.assertLess(*size(pictures=[tall], task="none"))
+        self.assertLessEqual(set(images.TASK_SHAPES), set(images.TASKS))
         self.assertEqual(images.SplitPictures.execute([1, 2]).result, (1, 2, None, None, None, None))
         with self.assertRaisesRegex(ValueError, "up to 6"):
             images.SplitPictures.execute([0] * 7)
         # the preset is already in the prompt, so only the prompt counts; an empty one still means the preset
         edit = lambda *given: images.EditInstructions.execute(*given).result
-        self.assertEqual(edit("character sheet", " Red scarf "), ("Red scarf", "character sheet"))
+        sheet = images.TASKS["character sheet"]
+        self.assertEqual(edit("character sheet", f" {sheet} Red scarf "), (f"{sheet} Red scarf", "character sheet"))
+        self.assertEqual(edit("character sheet", sheet.replace("light grey", "white"))[1], "character sheet")
+        # another text in its place is an edit like the others, that keeps the size of the picture
+        self.assertEqual(edit("character sheet", " Red scarf "), ("Red scarf", "none"))
+        self.assertTrue(all(len(text) > images.PRESET_START for name, text in images.TASKS.items() if name != images.FREE))
         self.assertEqual(edit("face close-up", ""), (images.TASKS["face close-up"], "face close-up"))
         [task] = [item for item in images.EditInstructions.define_schema().inputs if item.id == "task"]
         self.assertEqual(task.as_dict()["malaombra_texts"], images.TASKS)
         with self.assertRaisesRegex(ValueError, "what to change"):
             edit("none", " ")
         self.assertEqual(images.enlarged_size(tall, 1024), [1024, 1536])
+
+    def test_an_edit_has_the_size_of_its_base_picture(self):
+        images = load_nodes("images")
+        tall, wide, tiny = torch.zeros(1, 1350, 1080, 3), torch.zeros(1, 1044, 4030, 3), torch.zeros(1, 90, 64, 3)
+        size = lambda given, base="1", task="none", shape=images.AUTO: images.EditSize.execute(given, task, base, shape, "1536 px", 640, 480).result
+        self.assertEqual(size([tall]), (1088, 1344, 1080, 1350))
+        self.assertEqual(size([tall, wide], "2"), (2048, 528, 4030, 1044))
+        self.assertEqual(size([tall, wide], "5"), size([tall]))  # that picture is not there: the first
+        self.assertEqual(size([tall, wide], images.NO_BASE)[2:], (1080, 1350))
+        self.assertEqual(size([tall], images.NO_BASE), size([tall]))
+        # a sheet, a shape or a size of the user are not brought back to the picture
+        self.assertEqual(size([tall], task="character sheet"), (1536, 864, 0, 0))
+        self.assertEqual(size([tall], shape="1:1 square"), (1536, 1536, 0, 0))
+        self.assertEqual(size([tall], shape=images.CUSTOM), (640, 480, 0, 0))
+        for given in (tall, wide, tiny):
+            width, height, *exact = size([given])
+            self.assertTrue(width % 16 == height % 16 == 0 and max(width, height) <= 2048 and min(width, height) >= 256)
+            self.assertEqual(images.ExactSize.execute(torch.zeros(1, height, width, 3), *exact).result[0].shape, given.shape)
+        made = torch.zeros(1, 16, 16, 3)
+        self.assertIs(images.ExactSize.execute(made, 0, 0).result[0], made)
+
+    def test_the_model_knows_which_picture_is_the_base(self):
+        images = load_nodes("images")
+        text = lambda count, base, task="none": images.EditInstructions.execute(task, "Give him the hat", base, [0] * count).result[0]
+        self.assertEqual(text(1, "3"), "Give him the hat")
+        self.assertRegex(text(3, "2"), r"^Edit <image2>: it is the base picture\..* From <image1>, <image3> take only .*\n\nGive him the hat$")
+        self.assertRegex(text(2, "6"), "^Edit <image1>:")
+        self.assertEqual(text(3, images.NO_BASE), "Give him the hat")
+        self.assertRegex(text(3, "2", "character sheet"), "^Edit <image2>:")  # that preset was replaced by hand
+        self.assertEqual(images.EditInstructions.execute("character sheet", "", "2", [0] * 3).result, (images.TASKS["character sheet"], "character sheet"))
 
     def test_the_pictures_pass_through_the_input_of_a_flow(self):
         images = load_nodes("images")

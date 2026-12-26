@@ -44,9 +44,8 @@ function slotFile(name) {
 // -- sizes: the same sums as nodes/images/nodes.py ----------------------------------
 
 const near16 = (number) => Math.floor(number / 16 + 0.5) * 16;
-/** The pixels that a flow will make, or null when the first picture or the task decides them. */
-function pixels(maker) {
-  const shape = value(maker, "shape");
+/** The pixels that a flow will make with this shape. */
+function pixels(maker, shape = value(maker, "shape")) {
   if (shape === "width × height") return ["width", "height"].map((name) => Math.floor(value(maker, name) / 16) * 16);
   const ratio = /^(\d+):(\d+)/.exec(shape || ""), long = parseInt(value(maker, "size"));
   if (!ratio || !long) return null;
@@ -55,8 +54,25 @@ function pixels(maker) {
 }
 const EDITORS = { qwen: "Qwen Image", h3_image: "H3 Image" };
 const withH3 = () => editor() === "h3_image";
+/** The preset that still counts: once its text is replaced it is an edit like the others, as in nodes/images/nodes.py. */
+function presetOf(maker) {
+  const task = value(maker, "task"), text = (value(maker, "prompt") || "").trim();
+  return !text || text.startsWith((presets[task] || "").slice(0, 40)) ? task : "none";
+}
+/** The shape of EDIT, or nothing when the result has the size of the base picture. Some presets have a shape of their own. */
+const editShape = (maker) => { const shape = value(maker, "shape"); return shape === "automatic" ? ownShapes[presetOf(maker)] : shape; };
 /** The size that EDIT makes: H3 Image works in larger steps. */
-const edited = (maker) => { const size = pixels(maker); return size && withH3() ? size.map((side) => Math.round(side / 32) * 32) : size; };
+function edited(maker, items) {
+  const shape = editShape(maker), size = shape && pixels(maker, shape), like = baseOf(items) || items[0];
+  if (!shape) return like && [like.width, like.height];
+  return size && withH3() ? size.map((side) => Math.round(side / 32) * 32) : size;
+}
+/** The place of the base picture among those that go in EDIT, -1 when there is none: `base_of` in nodes/images/nodes.py. */
+function baseAt(items) {
+  const base = value(owner("edit", "base") || {}, "base") ?? "1";
+  return items.length < 2 ? items.length - 1 : /^\d/.test(base) ? (Number(base) <= items.length ? Number(base) - 1 : 0) : -1;
+}
+const baseOf = (items) => items[baseAt(items)];
 /** A picture within 5% of the limit counts as already there. */
 const NEARLY = 1.05;
 /** The size of an enlarged picture, or null when it is already as large as the limit. */
@@ -99,6 +115,8 @@ const RULES = {
   edit(node) {
     fillPrompt(node);
     const { off, hidden } = RULES.generate(node);
+    off.size ||= !editShape(node);
+    off.base = entering < 2 || (presetOf(node) !== "none" && Boolean(editShape(node)));
     // H3 Image has its own six steps, and reads no negative prompt
     if (withH3()) return { off: { ...off, turbo: true, negative: true, steps: true, cfg: true, sampler_name: true, scheduler: true }, hidden: { negative_prompt: true } };
     return { off: { ...off, negative: false, cfg: off.steps }, hidden };
@@ -111,7 +129,8 @@ const RULES = {
 };
 const RULED = { generate: "turbo", edit: "turbo", upscale: "up_to", background: "transparent" }; // a field that only the node of that flow has
 
-let presets = {}; // name -> text, as nodes/images/nodes.py has them
+let presets = {}, ownShapes = {}; // name -> text, and name -> shape, as nodes/images/nodes.py has them
+let entering = 0; // how many pictures go in EDIT now
 /**
  * A preset writes its text in the prompt, where it can be changed. What was added after the text of a preset follows to
  * the next one; a prompt written by hand comes back with "none".
@@ -165,7 +184,8 @@ function start(flow, items = []) {
     const steps = [...(items.length === 1 && items[0].steps || []), MADE[flow] + (flow === "edit" && withH3() ? " with H3 Image" : "")];
     const about = { note: steps.join(" → "), steps };
     if (maker) about.seed = value(maker, "seed");
-    if (["edit", "upscale", "background"].includes(flow)) about.before = items[0].file.filename;
+    const before = flow === "edit" ? baseOf(items) : ["upscale", "background"].includes(flow) && items[0];
+    if (before) about.before = before.file.filename;
     if (flow === "join") {
       about.parts = items.reduce((sum, item) => sum + (item.parts || 1), 0);
       const joiner = owner("join", "layout"), layout = value(joiner, "layout");
@@ -587,14 +607,18 @@ function going(flow) {
   return { items: all, text: `${many} pictures: <image1> to <image${many}>` };
 }
 /** The size that a flow will make, in words. */
-function outcome(flow, item) {
+function outcome(flow, items) {
+  const [item] = items;
   if (flow === "upscale") {
     const maker = owner(flow, "up_to"), size = item && maker && enlarged(item, maker);
     return !item ? "" : size ? `it becomes ${size.join("×")}` : "nothing to enlarge";
   }
-  const maker = ["generate", "edit"].includes(flow) && owner(flow, "size"), size = maker && (flow === "edit" ? edited : pixels)(maker);
-  const by = flow === "edit" && EDITORS[editor()];
-  return !maker ? "" : (size ? `${size.join(" × ")} px` : "shape chosen by itself") + (by ? ` · ${by}` : "");
+  const maker = ["generate", "edit"].includes(flow) && owner(flow, "size");
+  if (!maker) return "";
+  if (flow === "generate") return `${pixels(maker).join(" × ")} px`;
+  const size = edited(maker, items), like = !editShape(maker), sheet = !like && value(maker, "shape") === "automatic";
+  return [size && `${size.join(" × ")} px`, like && (items.length > 1 ? `as picture ${Math.max(0, baseAt(items)) + 1}` : "as the picture"), sheet && "shape of the preset",
+    like && size && Math.max(...size) > 2048 && "made at 2048, then enlarged", EDITORS[editor()]].filter(Boolean).join(" · ");
 }
 
 /** The left end of a flow: what goes in, and the button that starts it. */
@@ -611,17 +635,36 @@ function setupInput(node) {
   const seeds = el("label", {}, fresh, " new seed every time");
   panel(node, node.type === START ? 90 : 170, el("div", { className: "mlb mlb-card" }, feed, caption, make, result, seeds));
 
-  let drawn = null;
+  let drawn = null, before = [], at = 0;
+  const turn = (step) => (event) => { event.stopPropagation(); at += step; node.studioRefresh(); };
+  /** One picture at a time, with its number: the order of the selection, that is also its name in the prompt. */
+  const card = (items, flow) => {
+    const item = items[at], many = items.length > 1, maker = many && flow === "edit" && owner("edit", "base");
+    const base = maker && !RULES.edit(maker).off.base ? baseAt(items) : null;
+    return el("div", { className: "mlb-goes", title: `${item.id}\nClick: shows it in the Image Studio`, on: { click: () => { const studio = find(STUDIO); show(studio, item.id); visit(studio, false); } } },
+      el("img", { src: smallUrl(item), draggable: false }), ...(!many ? [] : [
+        el("b", { textContent: at + 1 }),
+        el("button", { type: "button", textContent: "‹", disabled: !at, on: { click: turn(-1) } }), el("button", { type: "button", textContent: "›", disabled: at === items.length - 1, on: { click: turn(1) } })]),
+      ...(base === null ? [] : [el("button", { type: "button", className: `mlb-base${base === at ? " on" : ""}`, textContent: base === at ? "base" : "use as base", title: "The picture to edit: the result has its size. The others are references",
+        on: { click: (event) => { event.stopPropagation(); setValue(maker, "base", String(at + 1)); node.studioRefresh(); } } })]));
+  };
   node.studioRefresh = () => {
-    const flow = flowOf(), end = resultOf(flow), { items, text, stop } = going(flow), key = JSON.stringify([flow, items.map((item) => [item.id, item.version])]);
+    const flow = flowOf(), end = resultOf(flow), { items, text, stop } = going(flow), ids = items.map((item) => item.id), last = before[at];
+    if (flow === "edit") entering = items.length;
+    if (ids.join("/") !== before.join("/")) {
+      // a picture added to the selection is shown at once; otherwise the same one stays
+      at = ids.length > before.length && before.length && before.every((id, index) => id === ids[index]) ? ids.length - 1 : Math.max(0, ids.indexOf(last));
+      before = ids;
+    }
+    const key = JSON.stringify([flow, items.map((item) => [item.id, item.version]), at, flow === "edit" && [baseAt(items), presetOf(owner("edit", "base") || node), value(owner("edit", "base") || node, "shape")]]);
     // the pins have the type of the flow, so a wrong wire is refused
     const type = ["edit", "join"].includes(flow) ? "MALAOMBRA_PICTURES" : "IMAGE";
     for (const pin of [node.inputs?.find((input) => input.name === "pictures"), node.outputs?.[0]]) if (pin && pin.type !== type) pin.type = type;
     if (key !== drawn) {
       drawn = key;
-      feed.replaceChildren(...items.map((item, index) => el("div", { className: "mlb-goes", title: `${item.id}\nClick: shows it in the Image Studio`, on: { click: () => { const studio = find(STUDIO); show(studio, item.id); visit(studio, false); } } },
-        el("img", { src: smallUrl(item), draggable: false }), ...(items.length > 1 ? [el("b", { textContent: index + 1 })] : []))));
+      feed.replaceChildren(...(items.length ? [card(items, flow)] : []));
       feed.hidden = flow === "generate";
+      node.setDirtyCanvas?.(true, true); // the fields of the flow are greyed at a drawing
     }
     caption.textContent = caption.title = text;
     caption.classList.toggle("bad", Boolean(stop));
@@ -629,7 +672,7 @@ function setupInput(node) {
     make.disabled = Boolean(stop || !end);
     seeds.hidden = !["generate", "edit"].includes(flow);
     fresh.checked = !end || freshSeed(end);
-    result.textContent = outcome(flow, items[0]);
+    result.textContent = outcome(flow, items);
     result.hidden = !result.textContent;
   };
   node.studioRefresh();
@@ -658,7 +701,10 @@ app.registerExtension({
     tooltip: "Hides the pictures of the studio behind a blur, only on this screen: the files do not change" }],
   menuCommands: [{ path: ["Malaombra"], commands: ["Malaombra.BlurPictures"] }],
   beforeRegisterNodeDef(nodeType, nodeData) {
-    if (nodeData.name === "MalaombraEditInstructions") presets = nodeData.input?.required?.task?.[1]?.malaombra_texts || {};
+    if (nodeData.name === "MalaombraEditInstructions") {
+      const { malaombra_texts: texts, malaombra_shapes: shapes } = nodeData.input?.required?.task?.[1] || {};
+      [presets, ownShapes] = [texts || {}, shapes || {}];
+    }
     const setup = SETUPS[nodeData.name];
     if (!setup) return;
     const created = nodeType.prototype.onNodeCreated, configured = nodeType.prototype.onConfigure, executed = nodeType.prototype.onExecuted;
