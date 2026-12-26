@@ -1,6 +1,7 @@
 import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
 import { clock, copy, copyPreview, el, find, groupOf, panel, run, setValue, value, viewUrl, widget, work } from "./common.js";
+import { setupLoras } from "./loras.js";
 
 const SHOT = "MalaombraStudioShot", DIRECTOR = "MalaombraStudioDirector", SLOTS = "MalaombraSceneReferences";
 
@@ -190,44 +191,6 @@ function setupShot(node) {
       { label: "Save", usable: hasFile(node), action: save(node, () => `${value(mine().director || node, "title") || "video"} Scene ${mine().index + 1}`) },
     ],
   });
-}
-
-let loraFiles = null;
-const loraList = () => loraFiles ||= api.fetchApi("/models/loras").then((response) => response.json()).catch(() => { loraFiles = null; return []; });
-
-function setupLoras(node) {
-  const list = el("div", { className: "mlb-rows" });
-  let painted = null;
-  const read = () => { try { return JSON.parse(value(node, "rows") || "[]"); } catch { return []; } };
-  const write = (rows) => { setValue(node, "rows", JSON.stringify(rows)); refresh(); };
-  const refresh = async () => {
-    const text = value(node, "rows") || "[]";
-    if (text === painted) return;
-    painted = text;
-    const rows = read(), files = rows.length ? await loraList() : [];
-    if (painted !== text) return; // changed again while the list was read
-    list.replaceChildren(...(rows.length ? rows.map((row, index) => {
-      const edit = (part) => write(rows.map((item, other) => other === index ? { ...item, ...part } : item));
-      const name = el("select", { title: row.name, on: { change: () => edit({ name: name.value }) } });
-      const known = files.includes(row.name);
-      name.append(...(known ? [] : [el("option", { value: row.name, textContent: `${row.name} (not installed)`, selected: true })]),
-        ...files.map((file) => el("option", { value: file, textContent: file.replace(/\.safetensors$/, ""), selected: file === row.name })));
-      const strength = el("input", { type: "number", step: 0.05, min: -5, max: 5, value: row.strength, title: "Strength", on: { change: () => edit({ strength: Number(strength.value) || 0 }) } });
-      return el("div", { className: `mlb-row${row.enabled ? "" : " off"}${known ? "" : " bad"}` },
-        el("input", { type: "checkbox", checked: row.enabled, on: { change: () => edit({ enabled: !row.enabled }) } }), name, strength,
-        el("button", { type: "button", textContent: "×", title: "Remove", on: { click: () => write(rows.filter((_, other) => other !== index)) } }));
-    }) : [el("em", { textContent: "No LoRA" })]));
-    const wanted = node.computeSize()[1];
-    if (node.size[1] < wanted) node.setSize([node.size[0], wanted]);
-  };
-  const add = el("button", { type: "button", className: "main", textContent: `+ Add a LoRA`, on: { click: async () => {
-    loraFiles = null; // files copied meanwhile are found
-    const files = await loraList();
-    if (files.length) write([...read(), { name: files[0], strength: 1, enabled: true }]);
-  } } });
-  node.studioRefresh = refresh;
-  panel(node, () => 62 + Math.max(0, read().length - 1) * 31, el("div", { className: "mlb" }, list, el("div", { className: "mlb-bar" }, add)));
-  refresh();
 }
 
 function setupDirector(node) {

@@ -30,6 +30,7 @@ pictures = importlib.import_module("malaombra_pack.malaombra.pictures")
 library = importlib.import_module("malaombra_pack.malaombra.library")
 shelf = importlib.import_module("malaombra_pack.malaombra.shelf")
 gallery = importlib.import_module("malaombra_pack.malaombra.gallery")
+loras = importlib.import_module("malaombra_pack.malaombra.loras")
 routes = importlib.import_module("malaombra_pack.malaombra.routes")
 takes = importlib.import_module("malaombra_pack.malaombra.takes")
 
@@ -568,6 +569,95 @@ class Loras(unittest.TestCase):
         self.assertEqual(module.read_loras("", []), [])
         with self.assertRaisesRegex(ValueError, "'b' is no longer installed"):
             module.read_loras(rows, ["a"])
+
+
+def lora_file(*layers, bare=False) -> bytes:
+    """A small safetensors file: name of the layer, size going in, size going out."""
+    header = {"__metadata__": {"format": "pt"}}
+    for name, inside, outside in layers:
+        for part, shape in (("lora_A", [1, inside]), ("lora_B", [outside, 1])):
+            header[name if bare else f"{name}.{part}.weight"] = {"dtype": "F32", "shape": shape, "data_offsets": [0, 4]}
+    text = json.dumps(header).encode()
+    return len(text).to_bytes(8, "little") + text + b"1234"
+
+
+KREA = ("diffusion_model.blocks.0.attn.wq", 6144, 6144)
+QWEN = ("transformer.transformer_blocks.0.attn.to_q", 4096, 4096)
+H3 = ("diffusion_model.blocks.0.attn.qkv_proj", 5376, 21504)
+OLD_QWEN = ("diffusion_model.transformer_blocks.0.attn.to_q", 3072, 3072)
+
+
+class LoraFiles(unittest.TestCase):
+    def setUp(self):
+        import folder_paths
+
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name) / "loras"
+        self.root.mkdir()
+        self.addCleanup(folder_paths.folder_names_and_paths.__setitem__, "loras", folder_paths.folder_names_and_paths["loras"])
+        self.addCleanup(folder_paths.filename_list_cache.pop, "loras", None)
+        folder_paths.folder_names_and_paths["loras"] = ([str(self.root)], {".safetensors"})
+        folder_paths.filename_list_cache.pop("loras", None)
+
+    def add(self, data, title, stage, size=None):
+        import asyncio
+
+        async def chunks():
+            for start in range(0, len(data), 50):
+                yield data[start:start + 50]
+
+        return asyncio.run(loras.add(chunks(), title, size or len(data), stage))
+
+    def names(self):
+        return sorted(path.relative_to(self.root).as_posix() for path in self.root.rglob("*") if path.is_file())
+
+    def test_the_model_is_read_from_the_layers(self):
+        of = lambda *layers: loras.family(loras.parse(lora_file(*layers)))
+        self.assertEqual([of(KREA), of(QWEN), of(H3), of(OLD_QWEN)], ["generate", "edit", "video", loras.OTHER])
+        self.assertEqual(of(("transformer.transformer_blocks.3.attn.to_q", 6144, 6144), ("transformer.text_fusion.refiner_blocks.0.attn.to_q", 2560, 2560)), "generate")
+        self.assertEqual(of(("lora_unet_blocks_3_mlp_fc1", 5376, 28672)), "video")
+        self.assertEqual(of(("lora_unet_input_blocks_1_1_proj_in", 320, 320)), loras.OTHER)
+        self.assertEqual(loras.family({"transformer_blocks.0.attn.to_q.lokr_w1": [8, 8]}), "")
+        with self.assertRaisesRegex(ValueError, "not a LoRA"):
+            loras.family({"blocks.0.attn.wq.weight": [6144, 6144]})
+        for data in (b"", b"12345678", lora_file(KREA)[:40], b"\xff" * 90):
+            with self.assertRaisesRegex(ValueError, "safetensors"):
+                loras.parse(data)
+
+    def test_a_file_of_another_model_is_refused_before_and_after_the_copy(self):
+        with self.assertRaisesRegex(ValueError, "made for Krea 2, and this list is for Qwen Image 2.1"):
+            loras.look(lora_file(KREA)[:-4], "edit")
+        with self.assertRaisesRegex(ValueError, "made for another model"):
+            self.add(lora_file(OLD_QWEN), "old.safetensors", "edit")
+        self.assertEqual(self.names(), [])
+        self.assertEqual(loras.look(lora_file(OLD_QWEN), loras.ANY), loras.OTHER)
+
+    def test_a_new_file_goes_with_those_of_its_model(self):
+        (self.root / "image/Qwen 2.1").mkdir(parents=True)
+        first = self.add(lora_file(QWEN), "../My: style.safetensors", "edit")
+        self.assertEqual((first["name"].replace("\\", "/"), first["family"], first["already"]), ("image/Qwen 2.1/My style.safetensors", "edit", False))
+        self.assertEqual(self.add(lora_file(QWEN), "other name.safetensors", "edit"), {**first, "already": True})
+        self.add(lora_file(QWEN, QWEN[:1] + (4096, 8)), "My style.safetensors", "edit")
+        self.add(lora_file(KREA), "k.safetensors", "generate")
+        self.add(lora_file(OLD_QWEN), "o.safetensors", loras.ANY)
+        self.assertEqual(self.names(), ["Krea 2/k.safetensors", "image/Qwen 2.1/My style (2).safetensors", "image/Qwen 2.1/My style.safetensors", "o.safetensors"])
+
+    def test_an_interrupted_copy_leaves_nothing(self):
+        data = lora_file(KREA)
+        with self.assertRaisesRegex(ValueError, "stopped before the end"):
+            self.add(data, "k.safetensors", "generate", len(data) + 9)
+        self.assertEqual(self.names(), [])
+
+    def test_the_list_refuses_the_wrong_model_when_it_runs(self):
+        name = self.add(lora_file(KREA), "k.safetensors", "generate")["name"]
+        self.assertEqual(loras.listing(), [{"name": name, "family": "generate"}])
+        node = load_nodes("studio").StudioLoras
+        rows = lambda on: json.dumps([{"name": name, "strength": 0.5, "enabled": on}])
+        self.assertEqual(node.execute(rows(True), "generate").result[0], [(name, 0.5)])
+        self.assertEqual(node.execute(rows(False), "edit").result[0], [])
+        with self.assertRaisesRegex(ValueError, "does not work here"):
+            node.execute(rows(True), "edit")
 
 
 class Library(unittest.TestCase):

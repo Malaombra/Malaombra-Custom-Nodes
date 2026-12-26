@@ -24,6 +24,7 @@
 .mlb-rows { flex:1 1 auto; display:flex; flex-direction:column; gap:4px; overflow-y:auto; } .mlb-rows em { color:#888; }
 .mlb-row { display:flex; align-items:center; gap:5px; } .mlb-row select { flex:1 1 0; min-width:0; text-overflow:ellipsis; }
 .mlb-row.off { opacity:.5; } .mlb-row.bad select { border-color:#c0564b; color:#ef8a80; }
+.mlb.mlb-drop { outline:2px dashed #7db7f5; outline-offset:-2px; background:#4f8fd633; }
 /* image studio */
 .mlb input[type=text] { width:100%; min-height:24px; padding:2px 6px; border:1px solid #555; border-radius:5px; background:#1d1d1d; color:#eee; font:inherit; }
 .mlb-middle { justify-content:center; }

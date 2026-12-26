@@ -124,7 +124,10 @@ def tidy():
 def show(name=None):
     """Opens the folder of a picture, with the picture selected."""
     path = find(name) if name else None
-    place = path.parent if path else root()
+    reveal(path.parent if path else root(), path)
+
+
+def reveal(place: Path, path: Path | None = None):
     place.mkdir(parents=True, exist_ok=True)
     if sys.platform == "win32":
         subprocess.Popen(f'explorer /select,"{path}"' if path else f'explorer "{place}"')

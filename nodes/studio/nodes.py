@@ -7,7 +7,7 @@ import folder_paths
 from comfy_api.latest import InputImpl, io
 
 from .malaombra import cast as casting
-from .malaombra import h3, library, takes
+from .malaombra import h3, library, loras, takes
 from .malaombra.models import ModelStore
 from .malaombra.pictures import SHAPES
 
@@ -108,15 +108,18 @@ class StudioLoras(io.ComfyNode):
     def define_schema(cls):
         return io.Schema(
             node_id="MalaombraStudioLoras", display_name="LoRA List", category=CATEGORY,
-            description="Any number of LoRAs for one stage. Choose LoRAs made for the model of that stage. The turbo LoRAs of the test takes are not added here.",
+            description="Any number of LoRAs for one stage. Drop a safetensors file on it to install and add it. The turbo LoRAs of the test takes are not added here.",
             inputs=[
                 Loras.Input("more", optional=True, tooltip="Another list, applied before this one"),
+                io.Combo.Input("stage", options=loras.CHOICES, default=loras.ANY, tooltip="The model these LoRAs are for. Files made for another model are refused"),
                 io.String.Input("rows", default="[]", advanced=True, tooltip="The list, as the panel writes it: name, strength and enabled of each LoRA")],
             outputs=[Loras.Output(display_name="loras")])
 
     @classmethod
-    def execute(cls, rows="[]", more=None) -> io.NodeOutput:
-        return io.NodeOutput([*(more or []), *read_loras(rows, folder_paths.get_filename_list("loras"))])
+    def execute(cls, rows="[]", stage=loras.ANY, more=None) -> io.NodeOutput:
+        chosen = read_loras(rows, folder_paths.get_filename_list("loras"))
+        loras.check([name for name, _ in chosen], stage)
+        return io.NodeOutput([*(more or []), *chosen])
 
 
 class SceneReferences(io.ComfyNode):
