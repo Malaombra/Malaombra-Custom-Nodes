@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import sys
 import tempfile
+import time
 import types
 import unittest
 
@@ -353,9 +354,11 @@ class Nodes(unittest.TestCase):
         images = load_nodes("images")
         tall = torch.zeros(1, 600, 400, 3)
         self.assertLessEqual(set(images.TASK_SHAPES), set(images.TASKS))
-        self.assertEqual(images.SplitPictures.execute([1, 2]).result, (1, 2, None, None, None, None))
+        first, second, *others = images.SplitPictures.execute([tall, torch.zeros(1, 1200, 800, 3)], 400, 600).result
+        self.assertIs(first, tall)  # the one to edit has already the size of the result
+        self.assertEqual((second.shape, others), ((1, 1632, 1088, 3), [None] * 4))
         with self.assertRaisesRegex(ValueError, "up to 6"):
-            images.SplitPictures.execute([0] * 7)
+            images.SplitPictures.execute([tall] * 7, 400, 600)
         # the preset is already in the prompt, so only the prompt counts; an empty one still means the preset
         edit = lambda *given: images.EditInstructions.execute(*given).result
         sheet = images.TASKS["character sheet"]
@@ -374,32 +377,112 @@ class Nodes(unittest.TestCase):
     def test_an_edit_has_the_size_of_its_base_picture(self):
         images = load_nodes("images")
         tall, wide, tiny = torch.zeros(1, 1350, 1080, 3), torch.zeros(1, 1044, 4030, 3), torch.zeros(1, 90, 64, 3)
-        size = lambda given, base="1", task="none", shape=images.AUTO: images.EditSize.execute(given, task, base, shape, "1536 px", 640, 480).result
-        self.assertEqual(size([tall]), (1088, 1344, 1080, 1350))
-        self.assertEqual(size([tall, wide], "2"), (2048, 528, 4030, 1044))
+        edit = lambda given, base="1", task="none", shape=images.AUTO: images.EditSize.execute(given, task, base, shape, "1536 px", 640, 480).result
+        size = lambda *given, **more: (*edit(*given, **more)[:2], edit(*given, **more)[4])
+        self.assertEqual(size([tall]), (1088, 1344, {"size": (1080, 1350)}))
+        self.assertEqual(size([tall, wide], "2"), (2048, 544, {"size": (4030, 1044)}))
         self.assertEqual(size([tall, wide], "5"), size([tall]))  # that picture is not there: the first
-        self.assertEqual(size([tall, wide], images.NO_BASE)[2:], (1080, 1350))
-        self.assertEqual(size([tall], images.NO_BASE), size([tall]))
+        self.assertEqual(size([tall, wide], images.NO_BASE), size([tall]))
         # a sheet, a shape or a size of the user are not brought back to the picture
-        self.assertEqual(size([tall], task="character sheet"), (1536, 864, 0, 0))
-        self.assertEqual(size([tall], shape="1:1 square"), (1536, 1536, 0, 0))
-        self.assertEqual(size([tall], shape=images.CUSTOM), (640, 480, 0, 0))
+        self.assertEqual(size([tall], task="character sheet"), (1536, 864, {}))
+        self.assertEqual(size([tall], shape="1:1 square"), (1536, 1536, {}))
+        self.assertEqual(size([tall], shape=images.CUSTOM), (640, 480, {}))
+        # the model gets the base first, at the size of the result: with another size the picture shifts
+        for given, base in (([tall, wide], "2"), ([wide, tiny, tall], "1")):
+            width, height, seen, mask, _ = edit(given, base)
+            self.assertEqual((seen[0].shape, mask), ((1, height, width, 3), None))
+            self.assertIs(seen[1], given[1 if base == "1" else 0])
+        self.assertIs(edit([tall, wide], images.NO_BASE)[2][0], tall)
         for given in (tall, wide, tiny):
-            width, height, *exact = size([given])
-            self.assertTrue(width % 16 == height % 16 == 0 and max(width, height) <= 2048 and min(width, height) >= 256)
-            self.assertEqual(images.ExactSize.execute(torch.zeros(1, height, width, 3), *exact).result[0].shape, given.shape)
+            width, height, back = size([given])
+            self.assertTrue(width % 32 == height % 32 == 0 and max(width, height) <= 2048 and min(width, height) >= 256)
+            self.assertEqual(images.PutBack.execute(torch.zeros(1, height, width, 3), back).result[0].shape, given.shape)
         made = torch.zeros(1, 16, 16, 3)
-        self.assertIs(images.ExactSize.execute(made, 0, 0).result[0], made)
+        self.assertIs(images.PutBack.execute(made, {}).result[0], made)
 
-    def test_the_model_knows_which_picture_is_the_base(self):
+    def test_the_model_knows_which_picture_to_edit(self):
         images = load_nodes("images")
-        text = lambda count, base, task="none": images.EditInstructions.execute(task, "Give him the hat", base, [0] * count).result[0]
-        self.assertEqual(text(1, "3"), "Give him the hat")
-        self.assertRegex(text(3, "2"), r"^Edit <image2>: it is the base picture\..* From <image1>, <image3> take only .*\n\nGive him the hat$")
-        self.assertRegex(text(2, "6"), "^Edit <image1>:")
-        self.assertEqual(text(3, images.NO_BASE), "Give him the hat")
-        self.assertRegex(text(3, "2", "character sheet"), "^Edit <image2>:")  # that preset was replaced by hand
+        text = lambda count, base, task="none", ask="Give him the hat of <image1> and <Image 2>": images.EditInstructions.execute(task, ask, base, [0] * count).result[0]
+        self.assertRegex(text(1, "3"), r"^Edit <image1>\. Give him the hat of <image1> and <Image 2>\n\nKeep the rest of <image1> .* framing\.$")  # there is no second one
+        self.assertRegex(text(3, "2"), r"^Edit <image1>\. Give him the hat of <image2> and <image1>\n\nKeep .* framing\.$")
+        self.assertRegex(text(2, "6"), r"^Edit <image1>\. Give him the hat of <image1> and <image2>\n")
+        self.assertEqual(text(3, images.NO_BASE), "Give him the hat of <image1> and <image2>")
+        self.assertRegex(text(3, "2", "character sheet"), r"^Edit <image1>\. Give")  # that preset was replaced by hand
         self.assertEqual(images.EditInstructions.execute("character sheet", "", "2", [0] * 3).result, (images.TASKS["character sheet"], "character sheet"))
+        self.assertEqual(images.EditInstructions.execute("none", "x", "1", None).result, ("x", "none"))
+
+    def test_an_edit_inside_a_mask(self):
+        images = load_nodes("images")
+        picture = torch.rand(1, 1200, 900, 3)
+        # a stroke at the centre, with its eraser: x and y are parts of the width
+        strokes = [{"size": 0.1, "points": [0.4, 0.6, 0.6, 0.6]}, {"size": 0.05, "points": [0.6, 0.6], "erase": True}]
+        given = [torch.zeros(1, 64, 64, 3), picture]
+        same, mask = images.StudioInput.execute(given, "edit", json.dumps({"picture": 1, "strokes": strokes})).result
+        self.assertIs(same, given)
+        self.assertEqual((mask.shape, float(mask[0, 540, 450]), float(mask[0, 540, 540]), float(mask[0, 600, 450])), ((1, 1200, 900), 1, 0, 0))
+        for text in ("", "null", json.dumps({"picture": 1, "strokes": []}), json.dumps({"picture": 1, "strokes": strokes[1:]}), json.dumps({"picture": 2, "strokes": strokes})):
+            self.assertIsNone(images.StudioInput.execute(given, "edit", text).result[1])
+        self.assertIsNone(images.StudioInput.execute(given, "join", json.dumps({"picture": 1, "strokes": strokes})).result[1])
+
+        edit = lambda mask, task="none", base="2", shape=images.AUTO: images.EditSize.execute(given, task, base, shape, "1536 px", 640, 480, mask).result
+        width, height, seen, inside, back = edit(mask)
+        left, top, right, bottom = back["box"]
+        self.assertTrue(left < 315 and right > 585 and top < 495 and bottom > 585 and right - left < 900 and bottom - top < 1200)
+        self.assertEqual((seen[0].shape, inside.shape), ((1, height, width, 3), (1, height, width)))
+        self.assertTrue(width * height > 900_000 and 0.02 < float(inside.mean()) < 0.6)
+        result = images.PutBack.execute(torch.ones(1, height, width, 3), back).result[0]
+        self.assertEqual(result.shape, picture.shape)
+        self.assertTrue(bool((result[0][mask[0] > 0] > 0.99).all()))  # all that was painted is new
+        changed = (result != picture).any(-1)[0]
+        self.assertTrue(torch.equal(result[0][~changed], picture[0][~changed]) and int(changed.sum()) < 4 * int(mask.sum()))
+        # the sampler may touch no less than what is put back
+        again = torch.nn.functional.interpolate(inside[None], (bottom - top, right - left), mode="nearest")[0, 0] > 0
+        self.assertFalse(bool((changed[top:bottom, left:right] & ~again).any()))
+        self.assertFalse(bool(changed[:top].any() or changed[bottom:].any() or changed[:, :left].any() or changed[:, right:].any()))
+
+        # the model is told where it is in the piece that it sees
+        words = lambda mask, base="2": images.EditInstructions.execute("none", "A pin", base, given, mask).result[0]
+        corner = torch.zeros(1, 1200, 900)
+        corner[:, :80, 850:] = 1
+        self.assertEqual("Edit <image1>. A pin\n\nThe change belongs in the middle of <image1> and fits what is around it.", words(mask))
+        self.assertIn(" in the upper right part of <image1> and", words(corner))
+        for other in (words(None), words(torch.zeros(1, 1200, 900)), words(mask, images.NO_BASE)):
+            self.assertNotIn("belongs", other)
+
+        # it does not count for a picture of another kind, and an empty one is no mask
+        for other in (edit(mask, "face close-up"), edit(mask, shape="1:1 square"), edit(mask, base=images.NO_BASE), edit(torch.zeros(1, 1200, 900))):
+            self.assertTrue(other[3] is None and "box" not in other[4])
+
+    def test_the_sampler_starts_from_the_picture_only_with_a_mask(self):
+        images = load_nodes("images")
+        vae = types.SimpleNamespace(encode=lambda picture: picture.mean(-1))
+        self.assertEqual(images.InsideMask.execute("empty", vae, [0]).result, ("empty",))
+        [latent] = images.InsideMask.execute("empty", vae, [torch.ones(1, 64, 32, 4), 0], torch.ones(1, 64, 32)).result
+        self.assertEqual((latent["samples"].shape, latent["noise_mask"].shape), ((1, 64, 32), (1, 1, 64, 32)))
+
+    def test_the_piece_around_a_mask(self):
+        area = importlib.import_module("malaombra_pack.malaombra.area")
+        def piece(width, height, left, top, right, bottom):
+            mask = torch.zeros(height, width)
+            mask[top:bottom, left:right] = 1
+            return area.piece(mask)
+        self.assertEqual(piece(2000, 2000, 900, 900, 1100, 1100), (800, 800, 1200, 1200))  # what is around, on every side
+        self.assertEqual(piece(2000, 2000, 1000, 1000, 1010, 1010), (813, 813, 1197, 1197))  # never too small
+        self.assertEqual(piece(2000, 2000, 0, 0, 200, 200), (0, 0, 400, 400))  # at a corner it stays in the picture
+        self.assertEqual(piece(2000, 2000, 500, 990, 1500, 1010), (0, 490, 2000, 1510))  # a long line is not a strip
+        self.assertEqual(piece(300, 200, 0, 0, 300, 200), (0, 0, 300, 200))
+        self.assertIsNone(piece(300, 200, 0, 0, 0, 0))
+        all_of_it = area.put_back(torch.zeros(1, 200, 300, 3), torch.ones(1, 200, 300, 3), torch.ones(200, 300), (0, 0, 300, 200))
+        self.assertEqual(float(all_of_it.min()), 1)
+        dot = torch.zeros(9, 9)
+        dot[4, 1] = 1
+        self.assertEqual([[int(number) for number in row] for row in area.grow(dot, 2)], [[int(2 <= y <= 6 and x <= 3) for x in range(9)] for y in range(9)])
+        # a mask over most of a photo of a phone
+        photo, mask, began = torch.zeros(1, 4000, 3000, 3), torch.zeros(4000, 3000), time.monotonic()
+        mask[300:3700, 300:2700] = 1
+        box = area.piece(mask)
+        area.put_back(photo, area.cut(photo, mask, box, 1536, 2048)[0], mask, box)
+        self.assertLess(time.monotonic() - began, 20)
 
     def test_the_pictures_pass_through_the_input_of_a_flow(self):
         images = load_nodes("images")

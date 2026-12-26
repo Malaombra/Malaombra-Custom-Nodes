@@ -3,6 +3,7 @@ import { api } from "../../scripts/api.js";
 import { ask, el, find, govern, groupOf, overCanvas, panel, setValue, stepTitle, value, viewUrl, visit, widget } from "./common.js";
 import { folder, pictureGrid, readFolder, smallUrl } from "./image_folder.js";
 import { centres, setupSheet } from "./join_sheet.js";
+import { maskSheet, openMask } from "./mask.js";
 import { editor } from "./models.js";
 
 const JOINER = "MalaombraReferenceBoard", STUDIO = "MalaombraImageStudio", INPUT = "MalaombraStudioInput", RESULT = "MalaombraStudioResult", SLOTS = "MalaombraSceneReferences";
@@ -73,6 +74,33 @@ function baseAt(items) {
   return items.length < 2 ? items.length - 1 : /^\d/.test(base) ? (Number(base) <= items.length ? Number(base) - 1 : 0) : -1;
 }
 const baseOf = (items) => items[baseAt(items)];
+/** A mask counts when the result has the size of the base picture and no preset writes the request: `EditSize` in nodes/images/nodes.py. */
+const masking = (items) => { const maker = owner("edit", "base"); return Boolean(maker && baseOf(items) && presetOf(maker) === "none" && value(maker, "shape") === "automatic"); };
+/** The masks are kept by the INPUT node of EDIT, one for each of the last pictures that were painted. */
+const MASKS = 8;
+const masksOf = (node) => node?.properties?.malaombraMasks || {};
+/** Another picture may have the name of one that was deleted: the mask is not for that one. */
+const strokesOf = (item) => { const kept = masksOf(inputOf("edit"))[item.id]; return kept?.of === item.version ? kept.strokes : null; };
+const maskOf = (items) => masking(items) ? strokesOf(baseOf(items)) : null;
+function keepMask(node, { id, version }, strokes) {
+  const { [id]: _, ...others } = masksOf(node);
+  app.graph.beforeChange?.(node);
+  (node.properties ||= {}).malaombraMasks = Object.fromEntries([...Object.entries(others), ...(strokes ? [[id, { of: version, strokes }]] : [])].slice(-MASKS));
+  app.graph.afterChange?.(node); // Ctrl+Z, and the workflow has something to save
+}
+/** What the flow reads: the mask of the base among these pictures. */
+function writeMask(items) {
+  const node = inputOf("edit"), strokes = node && maskOf(items);
+  if (node) setValue(node, "mask", strokes ? JSON.stringify({ picture: baseAt(items), strokes }) : "");
+}
+/** The pictures of the last edit: the button Run of ComfyUI sends them again, so the mask must be the one that they have now. */
+function lastEdited() {
+  const studio = find(STUDIO), all = studio && allOf(studio);
+  try {
+    const { flow, pictures } = JSON.parse(value(studio, "request")), items = pictures.map((file) => all.get(file.filename));
+    return flow === "edit" && items.every(Boolean) ? items : [];
+  } catch { return []; }
+}
 /** A picture within 5% of the limit counts as already there. */
 const NEARLY = 1.05;
 /** The size of an enlarged picture, or null when it is already as large as the limit. */
@@ -96,7 +124,8 @@ function enlargeTo(event, item, limit) {
 
 // -- the flows ----------------------------------------------------------------------
 
-const resultOf = (flow) => app.graph?._nodes?.find((node) => node.type === RESULT && value(node, "flow") === flow);
+const endOf = (type) => (flow) => app.graph?._nodes?.find((node) => node.type === type && value(node, "flow") === flow);
+const resultOf = endOf(RESULT), inputOf = endOf(INPUT);
 /** A button runs only its own flow, so nothing has to be switched off. A flow that was muted wakes up when its button is pressed. */
 function wake(end) {
   if (end.mode === ON) return;
@@ -184,6 +213,7 @@ function start(flow, items = []) {
     const steps = [...(items.length === 1 && items[0].steps || []), MADE[flow] + (flow === "edit" && withH3() ? " with H3 Image" : "")];
     const about = { note: steps.join(" → "), steps };
     if (maker) about.seed = value(maker, "seed");
+    if (flow === "edit") writeMask(items);
     const before = flow === "edit" ? baseOf(items) : ["upscale", "background"].includes(flow) && items[0];
     if (before) about.before = before.file.filename;
     if (flow === "join") {
@@ -617,8 +647,8 @@ function outcome(flow, items) {
   if (!maker) return "";
   if (flow === "generate") return `${pixels(maker).join(" × ")} px`;
   const size = edited(maker, items), like = !editShape(maker), sheet = !like && value(maker, "shape") === "automatic";
-  return [size && `${size.join(" × ")} px`, like && (items.length > 1 ? `as picture ${Math.max(0, baseAt(items)) + 1}` : "as the picture"), sheet && "shape of the preset",
-    like && size && Math.max(...size) > 2048 && "made at 2048, then enlarged", EDITORS[editor()]].filter(Boolean).join(" · ");
+  return [size && `${size.join(" × ")} px`, like && (items.length > 1 ? `as picture ${Math.max(0, baseAt(items)) + 1}` : "as the picture"), maskOf(items) && "only inside the mask", sheet && "shape of the preset",
+    like && size && !maskOf(items) && Math.max(...size) > 2048 && "made at 2048, then enlarged", EDITORS[editor()]].filter(Boolean).join(" · ");
 }
 
 /** The left end of a flow: the pictures that go in. */
@@ -633,22 +663,32 @@ function setupInput(node) {
   const card = (items, flow) => {
     const item = items[at], many = items.length > 1, maker = many && flow === "edit" && owner("edit", "base");
     const base = maker && !RULES.edit(maker).off.base ? baseAt(items) : null;
-    return el("div", { className: "mlb-goes", title: `${item.id}\nClick: shows it in the Image Studio`, on: { click: () => { const studio = find(STUDIO); show(studio, item.id); visit(studio, false); } } },
-      el("img", { src: smallUrl(item), draggable: false }), ...(!many ? [] : [
+    const mine = flow === "edit" && at === baseAt(items), ready = mine && masking(items), strokes = mine && maskOf(items);
+    const box = el("div", { className: "mlb-goes", title: `${item.id}\nClick: shows it in the Image Studio`, on: { click: () => { const studio = find(STUDIO); show(studio, item.id); visit(studio, false); } } },
+      el("img", { src: smallUrl(item), draggable: false }), ...(strokes ? [maskSheet(item, strokes)] : []), ...(!many ? [] : [
         el("b", { textContent: at + 1 }),
         el("button", { type: "button", textContent: "‹", disabled: !at, on: { click: turn(-1) } }), el("button", { type: "button", textContent: "›", disabled: at === items.length - 1, on: { click: turn(1) } })]),
+      ...(!mine ? [] : [el("button", { type: "button", className: `mlb-pencil${strokes ? " on" : ""}`, disabled: !ready, textContent: "✎",
+        title: ready ? "Mask: paint the part of the picture to change. The rest stays as it is" : "A mask needs the shape 'automatic' and no preset",
+        on: { click: (event) => { event.stopPropagation(); openMask(item, strokesOf(item) || [], (next) => { keepMask(node, item, next); node.studioRefresh(); find(STUDIO)?.studioPaint(); }); } } })]),
       ...(base === null ? [] : [el("button", { type: "button", className: `mlb-base${base === at ? " on" : ""}`, textContent: base === at ? "base" : "use as base", title: "The picture to edit: the result has its size. The others are references",
         on: { click: (event) => { event.stopPropagation(); setValue(maker, "base", String(at + 1)); node.studioRefresh(); } } })]));
+    box.style.setProperty("--shape", item.width / item.height || 1);
+    return box;
   };
   node.studioRefresh = () => {
     const flow = flowOf(), { items, text, stop } = going(flow), ids = items.map((item) => item.id), last = before[at];
-    if (flow === "edit") entering = items.length;
+    if (flow === "edit") {
+      entering = items.length;
+      const last = lastEdited();
+      if (last.length) writeMask(last);
+    }
     if (ids.join("/") !== before.join("/")) {
       // a picture added to the selection is shown at once; otherwise the same one stays
       at = ids.length > before.length && before.length && before.every((id, index) => id === ids[index]) ? ids.length - 1 : Math.max(0, ids.indexOf(last));
       before = ids;
     }
-    const key = JSON.stringify([flow, items.map((item) => [item.id, item.version]), at, flow === "edit" && [baseAt(items), presetOf(owner("edit", "base") || node), value(owner("edit", "base") || node, "shape")]]);
+    const key = JSON.stringify([flow, items.map((item) => [item.id, item.version]), at, flow === "edit" && [baseAt(items), presetOf(owner("edit", "base") || node), value(owner("edit", "base") || node, "shape"), maskOf(items)]]);
     // the pins have the type of the flow, so a wrong wire is refused
     const type = ["edit", "join"].includes(flow) ? "MALAOMBRA_PICTURES" : "IMAGE";
     for (const pin of [node.inputs?.find((input) => input.name === "pictures"), node.outputs?.[0]]) if (pin && pin.type !== type) pin.type = type;

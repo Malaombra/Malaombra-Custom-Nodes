@@ -9,19 +9,21 @@ import math
 import re
 
 import folder_paths
+import torch
 from comfy_api.latest import io
 from comfy_execution.graph_utils import ExecutionBlocker
 
-from .malaombra import library, shelf, takes
+from .malaombra import area, library, shelf, takes
 from .malaombra.bridge import run_node
 from .malaombra.models import EDIT_FILES, apply_loras
-from .malaombra.pictures import SHAPES, board, crop_square, head_box, parse_colour, place, plain, resize, subject_box
+from .malaombra.pictures import SHAPES, board, canvas, crop_square, head_box, parse_colour, place, plain, resize, subject_box
 
 Models = io.Custom("MALAOMBRA_MODELS")
 Loras = io.Custom("MALAOMBRA_LORAS")
 Pictures = io.Custom("MALAOMBRA_PICTURES")
 BackgroundRemoval = io.Custom("BACKGROUND_REMOVAL")
 Seedvr = io.Custom("SEEDVR2_DIT")
+WayBack = io.Custom("MALAOMBRA_WAY_BACK")
 
 CATEGORY = "Malaombra/Images"
 STEPS = f"{CATEGORY}/Steps"
@@ -78,10 +80,26 @@ def base_of(count: int, base: str):
     return int(base) - 1 if int(base) <= count else 0
 
 
+def order_of(count: int, base) -> list:
+    """The base picture goes first: for the models it is the one to edit. The others keep their order."""
+    return list(range(count)) if base is None else [base, *(place for place in range(count) if place != base)]
+
+
+def for_the_model(text: str, order: list) -> str:
+    """The names <image1>, <image2>... of the selection, with the numbers of the order in which the model sees the pictures."""
+    def renamed(found):
+        place = int(found[1]) - 1
+        return f"<image{order.index(place) + 1}>" if place in order else found[0]
+    return re.sub(r"<image\s*(\d+)>", renamed, text, flags=re.IGNORECASE)
+
+
 def work_size(width: int, height: int) -> tuple[int, int]:
-    """A size where the models work well, with the shape of a picture: at least one megapixel, at most 2048 pixels on the long side."""
+    """A size where the models work well, with the shape of a picture: at least one megapixel, at most 2048 pixels on the long side.
+
+    Both models read pictures in steps of 32 pixels: with the same steps the result does not shift.
+    """
     scale = min(max(1.0, math.sqrt(1024 * 1024 / (width * height))), 2048 / max(width, height))
-    return tuple(max(256, int(side * scale / 16 + 0.5) * 16) for side in (width, height))
+    return tuple(max(256, int(side * scale / 32 + 0.5) * 32) for side in (width, height))
 
 
 def picture_size(shape, size, width, height) -> tuple[int, int]:
@@ -233,12 +251,13 @@ class EditInstructions(io.ComfyNode):
                                tooltip="Writes a ready text in the prompt. With 'none' you write all of it"),
                 io.String.Input("prompt", multiline=True, default="",
                                 tooltip="What the model reads: all of it is yours to change. The pictures are <image1>, <image2>..."),
-                Pictures.Input("pictures", optional=True, tooltip="With several pictures and no preset, the model is told which one is the base"),
-                io.Combo.Input("base", options=BASES, default="1", tooltip=BASE_HELP)],
+                Pictures.Input("pictures", optional=True, tooltip="Without a preset the model is told which one to edit, and to keep the rest of it"),
+                io.Combo.Input("base", options=BASES, default="1", tooltip=BASE_HELP),
+                io.Mask.Input("mask", optional=True, tooltip="The model is told where the change belongs")],
             outputs=[io.String.Output(display_name="text"), io.String.Output(display_name="task")])
 
     @classmethod
-    def execute(cls, task, prompt, base="1", pictures=None) -> io.NodeOutput:
+    def execute(cls, task, prompt, base="1", pictures=None, mask=None) -> io.NodeOutput:
         text = prompt.strip() or TASKS[task]
         if not text:
             raise ValueError("Write what to change in the prompt, or choose a preset")
@@ -246,10 +265,14 @@ class EditInstructions(io.ComfyNode):
             task = FREE  # the text of the preset was replaced: this is an edit like the others
         count = len(pictures or [])
         base = base_of(count, base)
-        if task == FREE and count > 1 and base is not None:
-            others = ", ".join(f"<image{number}>" for number in range(1, count + 1) if number != base + 1)
-            text = (f"Edit <image{base + 1}>: it is the base picture. Keep its framing, its background and everything that the request does not change. "
-                    f"From {others} take only what the request asks for.\n\n{text}")
+        text = for_the_model(text, order_of(count, base))
+        if task == FREE and count and base is not None:
+            painted, box = area.over(mask, pictures[base])
+            if box:  # what is outside is safe; without the place what is added may end there, cut
+                rest = f"The change belongs in the {area.side_of(painted, box)} of <image1> and fits what is around it."
+            else:  # without these words MiniMax H3 Image often makes a new picture, that only resembles this one; with stronger ones Qwen Image may change nothing
+                rest = "Keep the rest of <image1> as it is: the people keep the same faces, skin, hair, pose and framing."
+            text = f"Edit <image1>. {text}\n\n{rest}"
         return io.NodeOutput(text, task)
 
 
@@ -276,7 +299,8 @@ class EditSize(io.ComfyNode):
     def define_schema(cls):
         return io.Schema(
             node_id="MalaombraEditSize", display_name="Size of the Edit", category=STEPS,
-            description="An edit has the size of its base picture. The model works at a size that suits it, and 'Exact Size' brings the result back.",
+            description="An edit has the size of its base picture. The model gets it at a size that suits it, first among the pictures; "
+                        "with a mask it gets only the piece around the mask. 'Put the Edit Back' brings the result to its size and place.",
             inputs=[
                 Pictures.Input("pictures"),
                 io.String.Input("task", force_input=True, tooltip="With the automatic shape, some presets have a shape of their own"),
@@ -285,31 +309,63 @@ class EditSize(io.ComfyNode):
                                tooltip="Automatic: exactly the size of the base picture. Presets that make a sheet or a new view have their own shape"),
                 io.Combo.Input("size", options=SIZES, default="1536 px", tooltip="Pixels of the long side, when the size is not that of the base picture"),
                 io.Int.Input("width", default=1344, min=256, max=4096, step=16, tooltip="Only with the shape 'width × height'"),
-                io.Int.Input("height", default=768, min=256, max=4096, step=16, tooltip="Only with the shape 'width × height'")],
-            outputs=[io.Int.Output(display_name="width"), io.Int.Output(display_name="height"),
-                     io.Int.Output(display_name="exact width"), io.Int.Output(display_name="exact height")])
+                io.Int.Input("height", default=768, min=256, max=4096, step=16, tooltip="Only with the shape 'width × height'"),
+                io.Mask.Input("mask", optional=True, tooltip="Of the base picture: only this part changes. It counts without a preset and with the automatic shape")],
+            outputs=[io.Int.Output(display_name="width"), io.Int.Output(display_name="height"), Pictures.Output(display_name="pictures"),
+                     io.Mask.Output(display_name="mask"), WayBack.Output(display_name="way back")])
 
     @classmethod
-    def execute(cls, pictures, task, base, shape, size, width, height) -> io.NodeOutput:
-        if shape == AUTO and task not in TASK_SHAPES:
-            picture = pictures[base_of(len(pictures), base) or 0]
+    def execute(cls, pictures, task, base, shape, size, width, height, mask=None) -> io.NodeOutput:
+        base = base_of(len(pictures), base)
+        pictures = [pictures[place] for place in order_of(len(pictures), base)]
+        if shape != AUTO or task in TASK_SHAPES:
+            return io.NodeOutput(*picture_size(TASK_SHAPES[task] if shape == AUTO else shape, size, width, height), pictures, None, {})
+        picture = pictures[0]
+        painted, box = area.over(mask if task == FREE and base is not None else None, picture)
+        if not box:
             exact = picture.shape[2], picture.shape[1]
-            return io.NodeOutput(*work_size(*exact), *exact)
-        return io.NodeOutput(*picture_size(TASK_SHAPES[task] if shape == AUTO else shape, size, width, height), 0, 0)
+            work = work_size(*exact)
+            if base is not None:
+                pictures[0] = resize(picture, *work)
+            return io.NodeOutput(*work, pictures, None, {"size": exact})
+        work = work_size(box[2] - box[0], box[3] - box[1])
+        pictures[0], inside = area.cut(picture, painted, box, *work)
+        return io.NodeOutput(*work, pictures, inside, {"picture": picture, "mask": painted, "box": box})
 
 
-class ExactSize(io.ComfyNode):
+class InsideMask(io.ComfyNode):
     @classmethod
     def define_schema(cls):
         return io.Schema(
-            node_id="MalaombraExactSize", display_name="Exact Size", category=STEPS,
-            description="Brings a picture to these pixels. With 0 it stays as it is.",
-            inputs=[io.Image.Input("image"), io.Int.Input("width", force_input=True), io.Int.Input("height", force_input=True)],
+            node_id="MalaombraInsideMask", display_name="Only Inside the Mask", category=STEPS,
+            description="With a mask the model starts from the picture and changes only that part, so it follows what is around. Without a mask it starts from nothing.",
+            inputs=[io.Latent.Input("latent"), io.Vae.Input("vae"), Pictures.Input("pictures"), io.Mask.Input("mask", optional=True)],
+            outputs=[io.Latent.Output(display_name="latent")])
+
+    @classmethod
+    def execute(cls, latent, vae, pictures, mask=None) -> io.NodeOutput:
+        if mask is None:
+            return io.NodeOutput(latent)
+        return io.NodeOutput({"samples": vae.encode(pictures[0][..., :3]), "noise_mask": mask[:, None]})
+
+
+class PutBack(io.ComfyNode):
+    @classmethod
+    def define_schema(cls):
+        return io.Schema(
+            node_id="MalaombraPutBack", display_name="Put the Edit Back", category=STEPS,
+            description="Brings the result to the exact size of the base picture. With a mask it goes in its place, and every pixel outside stays as it was.",
+            inputs=[io.Image.Input("image"), WayBack.Input("way_back", tooltip="From 'Size of the Edit'")],
             outputs=[io.Image.Output(display_name="image")])
 
     @classmethod
-    def execute(cls, image, width, height) -> io.NodeOutput:
-        return io.NodeOutput(resize(image, width, height) if width and height else image)
+    def execute(cls, image, way_back) -> io.NodeOutput:
+        if "box" in way_back:
+            return io.NodeOutput(area.put_back(way_back["picture"], image, way_back["mask"], way_back["box"]))
+        return io.NodeOutput(resize(image, *way_back["size"]) if "size" in way_back else image)
+
+
+REFERENCE = 1344 * 1344  # pixels: where Qwen Image 2.1 still sees the small things of a reference
 
 
 class SplitPictures(io.ComfyNode):
@@ -317,14 +373,15 @@ class SplitPictures(io.ComfyNode):
     def define_schema(cls):
         return io.Schema(
             node_id="MalaombraSplitPictures", display_name="Selected Pictures", category=STEPS,
-            description="The pictures sent by the Image Studio, one for each output. The outputs without a picture stay empty.",
-            inputs=[Pictures.Input("pictures")],
+            description="The pictures for Qwen Image, one for each output. The one to edit has already the size of the result; the others get the size of a reference.",
+            inputs=[Pictures.Input("pictures"), io.Int.Input("width", force_input=True), io.Int.Input("height", force_input=True)],
             outputs=[io.Image.Output(id=f"image_{number}", display_name=f"image {number}") for number in range(1, MOST_PICTURES + 1)])
 
     @classmethod
-    def execute(cls, pictures) -> io.NodeOutput:
+    def execute(cls, pictures, width, height) -> io.NodeOutput:
         if len(pictures) > MOST_PICTURES:
             raise ValueError(f"An edit works on up to {MOST_PICTURES} pictures together and {len(pictures)} are selected")
+        pictures = [picture if picture.shape[1:3] == (height, width) else resize(picture, *canvas((picture.shape[2], picture.shape[1]), REFERENCE)) for picture in pictures]
         return io.NodeOutput(*pictures, *[None] * (MOST_PICTURES - len(pictures)))
 
 
@@ -646,15 +703,20 @@ class StudioInput(io.ComfyNode):
     def define_schema(cls):
         return io.Schema(
             node_id="MalaombraStudioInput", display_name="Input of a Flow", category=CATEGORY,
-            description="Shows the pictures that go into a flow and starts it. The pictures pass through unchanged.",
+            description="Shows the pictures that go into a flow. They pass through unchanged. For an edit, a mask can be painted on the base picture.",
             inputs=[
                 io.AnyType.Input("pictures", tooltip="From the Image Studio: several pictures for edit and join, one for the others"),
-                io.Combo.Input("flow", options=[flow for flow in MADE if flow != "generate"], default="edit", tooltip="The flow that this node starts")],
-            outputs=[io.AnyType.Output(display_name="pictures")])
+                io.Combo.Input("flow", options=[flow for flow in MADE if flow != "generate"], default="edit", tooltip="The flow that these pictures go into"),
+                io.String.Input("mask", default="", advanced=True, tooltip="The mask painted on one of the pictures")],
+            outputs=[io.AnyType.Output(display_name="pictures"), io.Mask.Output(display_name="mask")])
 
     @classmethod
-    def execute(cls, pictures, flow) -> io.NodeOutput:
-        return io.NodeOutput(pictures)
+    def execute(cls, pictures, flow, mask="") -> io.NodeOutput:
+        painted = area.read(mask) if flow == "edit" else None
+        if painted is None or painted[0] >= len(pictures):
+            return io.NodeOutput(pictures, None)
+        picture = pictures[painted[0]]
+        return io.NodeOutput(pictures, area.paint(painted[1], picture.shape[2], picture.shape[1])[None])
 
 
 class StudioResult(io.ComfyNode):
@@ -683,6 +745,6 @@ class StudioResult(io.ComfyNode):
 
 
 NODE_CLASS_MAPPINGS = {node.define_schema().node_id: node for node in (
-    ImageStudio, StudioInput, StudioResult, LoadModel, LoadText, LoadVae, LoadTools, QwenTurboFile, ApplyLoras, EditInstructions, PictureSize, EditSize, ExactSize,
+    ImageStudio, StudioInput, StudioResult, LoadModel, LoadText, LoadVae, LoadTools, QwenTurboFile, ApplyLoras, EditInstructions, PictureSize, EditSize, InsideMask, PutBack,
     SplitPictures, ReferenceBoard, PlainBackground, EnlargeSize, ResizePicture, RtxEnlarge, LoadSeedvr, FreeMemory, ChooseMethod, ChooseEditor, ReadForH3, FaceCloseUp)}
 NODE_DISPLAY_NAME_MAPPINGS = {name: node.define_schema().display_name for name, node in NODE_CLASS_MAPPINGS.items()}
