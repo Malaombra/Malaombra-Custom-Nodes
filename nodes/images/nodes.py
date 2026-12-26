@@ -325,9 +325,9 @@ LIMITS = {"2K (2048 px)": 2048, "4K (4096 px)": 4096}
 
 
 def enlarged_side(width: int, height: int, factor: int, limit: int) -> int:
-    """The short side after enlarging, or 0 when the picture is already as large as the limit."""
+    """The short side after enlarging, or 0 when the picture is within 5% of the limit."""
     short, long = sorted((width, height))
-    if long > limit - 16:
+    if long * 1.05 > limit:
         return 0
     if long * factor <= limit:
         return round(short * factor / 16) * 16

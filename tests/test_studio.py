@@ -295,6 +295,7 @@ class Nodes(unittest.TestCase):
         self.assertEqual(images.enlarged_side(1280, 720, 2, 4096), 1440)
         self.assertEqual(images.enlarged_side(512, 512, 8, 4096), 4096)
         self.assertEqual(images.enlarged_side(1152, 2048, 2, 2048), 0)
+        self.assertEqual(images.enlarged_side(2368, 4070, 4, 4096), 0)  # cropped after 4K: it must not come out smaller
         for width, height, factor in ((1000, 667, 4), (750, 1000, 8), (1333, 999, 2)):
             for limit in images.LIMITS.values():
                 side = images.enlarged_side(width, height, factor, limit)

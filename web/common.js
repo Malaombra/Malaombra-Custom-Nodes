@@ -86,9 +86,38 @@ export function govern(node, rules) {
   };
 }
 
+/** Whether something under the mouse, inside `root`, still has text or rows to scroll. */
+function scrolls(from, root) {
+  for (let item = from; item; item = item.parentElement) {
+    if (item.scrollHeight > item.clientHeight + 2 && (item.tagName === "TEXTAREA" || /auto|scroll/.test(getComputedStyle(item).overflowY))) return true;
+    if (item === root) return false;
+  }
+  return false;
+}
+/**
+ * Over a page element the canvas does not feel the mouse: this gives it back the wheel (zoom) and its button (move).
+ * A note of ComfyUI already moves the canvas, and scrolls only after a click inside it.
+ */
+export function overCanvas(element, note = false) {
+  if (element.malaombraWheel) return;
+  element.malaombraWheel = true;
+  element.addEventListener("wheel", (event) => {
+    event.stopPropagation();
+    if (!event.ctrlKey && (!note || element.contains(document.activeElement)) && scrolls(event.target, element)) return;
+    event.preventDefault();
+    app.canvas.processMouseWheel(event);
+  }, { passive: false });
+  if (note) return;
+  element.addEventListener("mousedown", (event) => { if (event.button === 1) event.preventDefault(); }); // no scrolling mode of the browser
+  element.addEventListener("pointerdown", (event) => { if (event.button === 1) { event.preventDefault(); app.canvas.processMouseDown(event); } });
+  element.addEventListener("pointermove", (event) => { if (event.buttons & 4) app.canvas.processMouseMove(event); });
+  element.addEventListener("pointerup", (event) => { if (event.button === 1) app.canvas.processMouseUp(event); });
+}
+
 /** Text widgets that a panel writes: they are saved but not shown. */
 const WRITTEN = ["studio", "state", "request", "rows", "slots"];
 export function panel(node, height, element) {
+  overCanvas(element);
   node.addDOMWidget("panel", "malaombra", element, {
     serialize: false, hideOnZoom: false, getMinHeight: () => typeof height === "function" ? height() : height, getHeight: () => "100%",
   });

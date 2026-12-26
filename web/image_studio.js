@@ -1,6 +1,6 @@
 import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
-import { ask, el, find, govern, groupOf, panel, setValue, stepTitle, value, viewUrl, widget } from "./common.js";
+import { ask, el, find, govern, groupOf, overCanvas, panel, setValue, stepTitle, value, viewUrl, widget } from "./common.js";
 
 const STUDIO = "MalaombraImageStudio", RESULT = "MalaombraStudioResult", SLOTS = "MalaombraSceneReferences";
 const FLOWS = { generate: "Generate", edit: "Edit", join: "Join", upscale: "Enlarge", background: "Background" };
@@ -46,13 +46,25 @@ function pixels(maker) {
   const [a, b] = [Number(ratio[1]), Number(ratio[2])], short = Math.max(256, near16(long * Math.min(a, b) / Math.max(a, b)));
   return a >= b ? [long, short] : [short, long];
 }
+/** A picture within 5% of the limit counts as already there. */
+const NEARLY = 1.05;
 /** The size of an enlarged picture, or null when it is already as large as the limit. */
 function enlarged(item, maker) {
   const factor = parseInt(value(maker, "upscale").replace(/\D+/, "")), limit = parseInt(/\((\d+)/.exec(value(maker, "up_to"))[1]);
   const long = Math.max(item.width, item.height), short = Math.min(item.width, item.height);
-  if (long > limit - 16) return null;
+  if (long * NEARLY > limit) return null;
   const side = long * factor <= limit ? near16(short * factor) : Math.max(16, Math.floor(short * limit / long / 16) * 16);
   return [item.width, item.height].map((size) => near16(size * side / short));
+}
+/** The limits of ENLARGE as buttons of the carousels: "2K" → "2K (2048 px)". */
+const LIMITS = { "2K": "2K (2048 px)", "4K": "4K (4096 px)" };
+const reached = (item, limit) => Math.max(item.width, item.height) * NEARLY > parseInt(/\((\d+)/.exec(LIMITS[limit])[1]);
+/** Enlarges to 2K or 4K in one click. The fields of the flow show what was chosen. */
+function enlargeTo(item, limit) {
+  const maker = owner("upscale", "up_to"), long = Math.max(item.width, item.height), pixels = parseInt(/\((\d+)/.exec(LIMITS[limit])[1]);
+  setValue(maker, "up_to", LIMITS[limit]);
+  setValue(maker, "upscale", `× ${[2, 4, 8].find((factor) => long * factor >= pixels) || 8}`);
+  return start("upscale", [item]);
 }
 
 // -- the flows ----------------------------------------------------------------------
@@ -99,6 +111,7 @@ function start(flow, items = []) {
     const steps = [...(items.length === 1 && items[0].steps || []), MADE[flow]];
     const about = { note: steps.join(" → "), steps };
     if (maker) about.seed = value(maker, "seed");
+    if (["edit", "upscale", "background"].includes(flow)) about.before = items[0].file.filename;
     if (flow === "join") {
       about.parts = items.reduce((sum, item) => sum + (item.parts || 1), 0);
       about.layout = value(owner("join", "layout"), "layout");
@@ -123,7 +136,7 @@ function readBench(node) {
     try { saved = JSON.parse(value(node, "state") || "{}"); } catch { /* a damaged list starts empty */ }
     const listed = (items) => (items || []).filter((item) => item.file?.filename).map(entry);
     node.studioBench = { inputs: listed(saved.inputs), outputs: listed(saved.outputs), at: { inputs: 0, outputs: 0, ...saved.at },
-      picks: (saved.picks || []).map((id) => String(id).split("/").pop()) };
+      compare: Boolean(saved.compare), picks: (saved.picks || []).map((id) => String(id).split("/").pop()) };
   }
   return node.studioBench;
 }
@@ -187,6 +200,15 @@ async function assign(node, item, key) {
   writeSlots(slotsNode, slots);
 }
 
+// -- blur: only what is drawn on this page. The files are never touched, and this browser remembers the choice.
+
+const BLUR = "malaombra.studio.blur";
+const blurred = () => document.documentElement.classList.contains("mlb-blur");
+function blur(on) {
+  document.documentElement.classList.toggle("mlb-blur", on);
+  try { localStorage.setItem(BLUR, on ? "1" : ""); } catch { /* a browser without storage forgets it */ }
+}
+
 function setupStudio(node) {
   const status = el("div", { className: "mlb-state" });
   const tell = (text, kind = "") => { status.textContent = text; status.className = `mlb-state ${kind}`; };
@@ -239,6 +261,19 @@ function setupStudio(node) {
     saveBench(node);
     paint();
   };
+  /** The picture before the flow, over the left part of the result. The line follows the mouse while the button is held. */
+  function slider(item) {
+    const before = el("img", { src: viewUrl({ filename: item.before, type: "studio" }), draggable: false });
+    const layer = el("div", { className: "mlb-compare" }, before, el("i"), el("small", { textContent: "before" }), el("small", { textContent: "after" }));
+    const place = (part) => { node.studioSplit = Math.max(0, Math.min(1, part)); layer.style.setProperty("--split", `${node.studioSplit * 100}%`); };
+    const follow = (event) => { const box = layer.getBoundingClientRect(); place((event.clientX - box.left) / box.width); };
+    layer.addEventListener("pointerdown", (event) => { if (event.button === 0) { layer.setPointerCapture(event.pointerId); follow(event); } });
+    layer.addEventListener("pointermove", (event) => { if (event.buttons & 1) follow(event); });
+    layer.addEventListener("click", (event) => event.stopPropagation());
+    before.addEventListener("error", () => { layer.remove(); tell("The picture before this one is no longer in the folder"); }, { once: true });
+    place(node.studioSplit ?? 0.5);
+    return layer;
+  }
   function picture(side, index, place) {
     const bench = readBench(node), item = bench[side][index];
     if (!item) return el("div", { className: `mlb-shot ${place}` });
@@ -252,11 +287,13 @@ function setupStudio(node) {
       saveBench(node);
       paint();
     }, { once: true });
+    const compare = side === "outputs" && place === "centre" && bench.compare && item.before;
     const box = el("div", { className: `mlb-shot ${place}`, on: { click: () => { bench.at[side] = index; saveBench(node); paint(); } } });
     // the frame has the shape of the picture, so the circle lies on its corner
     const fit = el("div", { className: "mlb-fit" }, image);
     fit.style.setProperty("--shape", (item.width || 1) / (item.height || 1));
     box.append(fit);
+    if (compare) fit.append(slider(item));
     if (place === "centre" || order >= 0) fit.append(el("button", { type: "button", className: `mlb-pick${order >= 0 ? " on" : ""}`, title: "Click: select, in order",
       textContent: order >= 0 ? order + 1 : "", on: { click: (event) => { event.stopPropagation(); pick(item.id); } } }));
     return box;
@@ -275,7 +312,12 @@ function setupStudio(node) {
       ...(input ? [button("Load", () => picker.click(), { main: true })]
         : [button(item?.kept ? "Saved" : "Save", async () => { await keep(node, item); tell(`Saved in ${HOME}/Output: ${item.file.filename}`); },
           { off: !item || item.kept, title: "Moves it out of the drafts, which are emptied when ComfyUI starts" })]),
-      button("Edit", send("edit"), off("edit")), button("Enlarge", send("upscale"), off("upscale")), button("Remove background", send("background"), off("background")),
+      button("Edit", send("edit"), off("edit")), ...Object.keys(LIMITS).map((limit) => {
+        const done = item && reached(item, limit);
+        return button(`Enlarge ${limit}`, () => enlargeTo(item, limit), { off: off("upscale").off || done, title: done ? `Already ${limit}` : `Enlarges to ${LIMITS[limit]} with the method chosen in ENLARGE` });
+      }), button("Remove background", send("background"), off("background")),
+      ...(input ? [] : [el("button", { type: "button", className: bench.compare ? "on" : "", textContent: "Before / after", disabled: !item?.before,
+        title: "Shows the picture before the flow: drag the line left and right", on: { click: attempt(() => { bench.compare = !bench.compare; saveBench(node); }) } })]),
       button("Open folder", () => ask("open", item ? item.file : {}), { title: "Shows this picture in its folder" }),
       button("×", () => { bench[side] = list.filter((other) => other !== item); saveBench(node); }, { off: !item, title: "Remove from the list" }));
     if (document.activeElement !== parts.slot) {
@@ -301,7 +343,9 @@ function setupStudio(node) {
       el("b", { textContent: `${picked.length} selected` }), layout,
       button("Join selected", () => start("join", picked), { off: picked.length < 2 || !isOn("join"), title: "Select at least two pictures" }),
       button("Edit selected", () => start("edit", picked), { off: !picked.length || !isOn("edit") }),
-      button("Clear selection", () => { bench.picks = []; saveBench(node); }, { off: !picked.length }));
+      button("Clear selection", () => { bench.picks = []; saveBench(node); }, { off: !picked.length }),
+      el("i", { className: "mlb-line" }), el("button", { type: "button", className: blurred() ? "on" : "", textContent: "Blur pictures",
+        title: "Hides the pictures behind a blur, only on this screen: the files do not change", on: { click: attempt(() => blur(!blurred())) } }));
     switches.replaceChildren(el("span", { textContent: `Flows:` }), ...Object.entries(FLOWS).map(([flow, label]) => {
       const on = isOn(flow);
       return el("button", { type: "button", className: `mlb-switch${on ? " on" : ""}`, disabled: !resultOf(flow), title: "Switch this flow on or off", textContent: label,
@@ -362,31 +406,44 @@ function setupSlots(node) {
 
 // -- the end of a flow ----------------------------------------------------------------
 
-/** The two flows that make a new picture also start from here, next to their fields. */
+/** The flows with fields of their own also start from here, next to them. */
+const STARTS = ["generate", "edit", "upscale"];
+/** What a flow would work on now: the selected pictures, or the one in the centre. */
+function chosen() {
+  const studio = find(STUDIO);
+  if (!studio) return [];
+  const bench = readBench(studio), all = new Map([...bench.inputs, ...bench.outputs].map((item) => [item.id, item]));
+  const picked = bench.picks.map((id) => all.get(id)).filter(Boolean), centre = bench.outputs[bench.at.outputs] || bench.inputs[bench.at.inputs];
+  return picked.length ? picked : centre ? [centre] : [];
+}
 function setupResult(node) {
   const fresh = el("input", { type: "checkbox", on: { change: () => { (node.properties ||= {}).malaombraFreshSeed = fresh.checked; } } });
   const make = el("button", { type: "button", className: "main", on: { click: async () => {
-    const flow = value(node, "flow"), studio = find(STUDIO), bench = studio && readBench(studio);
+    const flow = value(node, "flow"), studio = find(STUDIO), items = chosen();
     try {
       if (flow === "generate") return await start(flow);
-      const all = new Map([...bench.inputs, ...bench.outputs].map((item) => [item.id, item]));
-      const picked = bench.picks.map((id) => all.get(id)).filter(Boolean), centre = bench.outputs[bench.at.outputs] || bench.inputs[bench.at.inputs];
-      if (!picked.length && !centre) throw new Error("Load a picture first");
-      await start(flow, picked.length ? picked : [centre]);
+      if (!items.length) throw new Error("Load a picture first");
+      await start(flow, flow === "upscale" ? items.slice(0, 1) : items);
     } catch (error) { studio?.studioTell(`Error: ${error.message || error}`, "bad"); }
   } } });
-  const result = el("span", { className: "mlb-about" });
-  const bar = el("div", { className: "mlb-column" }, make, result, el("label", {}, fresh, " new seed every time"));
+  const result = el("span", { className: "mlb-about" }), seeds = el("label", {}, fresh, " new seed every time");
+  const bar = el("div", { className: "mlb-column" }, make, result, seeds);
   panel(node, 76, el("div", { className: "mlb" }, bar));
   node.studioRefresh = () => {
     const flow = value(node, "flow");
-    bar.hidden = !["generate", "edit"].includes(flow);
+    bar.hidden = !STARTS.includes(flow);
+    seeds.hidden = flow === "upscale";
     make.textContent = FLOWS[flow];
     make.disabled = node.mode !== ON;
     fresh.checked = freshSeed(node);
     const maker = RULES[flow] && owner(flow, flow === "upscale" ? "up_to" : "turbo");
     if (maker) govern(maker, RULES[flow]);
     if (bar.hidden) return;
+    if (flow === "upscale") {
+      const [item] = chosen(), size = item && maker && enlarged(item, maker);
+      result.textContent = !item ? "" : size ? `${item.width}×${item.height} → ${size.join("×")}` : `${item.width}×${item.height}: nothing to enlarge`;
+      return;
+    }
     const size = owner(flow, "size") && pixels(owner(flow, "size"));
     result.textContent = size ? `${size.join(" × ")} px` : "shape chosen by itself";
   };
@@ -420,6 +477,16 @@ app.registerExtension({
     };
   },
   setup() {
+    try { blur(Boolean(localStorage.getItem(BLUR))); } catch { /* no storage: it starts off */ }
+    // ComfyUI gives the wheel to its notes, and then the canvas does not zoom over them
+    const note = window.LiteGraph.registered_node_types.MarkdownNote?.prototype;
+    if (note) {
+      const added = note.onAdded;
+      note.onAdded = function () {
+        for (const item of this.widgets || []) if (item.element) overCanvas(item.element, true);
+        return added?.apply(this, arguments);
+      };
+    }
     // The carousels are not part of the work: a longer list must not make a flow run again.
     const graphToPrompt = app.graphToPrompt;
     app.graphToPrompt = async function () {
