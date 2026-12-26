@@ -534,9 +534,9 @@ class StudioResult(io.ComfyNode):
     @classmethod
     def execute(cls, image, flow, request="") -> io.NodeOutput:
         image = image[:1, ..., :3].clamp(0, 1)
-        about = json.loads(request or "{}").get("about") or {}
+        asked = json.loads(request or "{}")
         known = {path.name for path in shelf.files()}
-        path = shelf.draft(image, MADE[flow], about)
+        path = shelf.store(image, MADE[flow], asked.get("about") or {}, draft=bool(asked.get("draft")))
         return io.NodeOutput(ui={"malaombra_picture": [{
             "flow": flow, "width": image.shape[2], "height": image.shape[1],
             "file": {"filename": path.name, "type": "studio"}, "fresh": path.name not in known}]})

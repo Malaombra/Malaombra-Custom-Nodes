@@ -161,7 +161,7 @@ function start(flow, items = []) {
       about.parts = items.reduce((sum, item) => sum + (item.parts || 1), 0);
       about.layout = value(owner("join", "layout"), "layout");
     } else if (flow !== "generate" && items.length === 1 && items[0].parts) Object.assign(about, { parts: items[0].parts, layout: items[0].layout });
-    const request = JSON.stringify({ flow, pictures: items.map((item) => item.file), about });
+    const request = JSON.stringify({ flow, pictures: items.map((item) => item.file), about, draft: Boolean(studio && readBench(studio).draft) });
     if (studio) widget(studio, "request").value = request;
     widget(end, "request").value = request;
     if (studio) { studio.studioFlow = flow; report(flow, `${FLOWS[flow]}${size ? ` · ${items[0].width}×${items[0].height} → ${size.join("×")}` : ""} · waiting…`, "work"); }
@@ -188,7 +188,7 @@ function readBench(node) {
       if (file?.filename && steps) notes[file.filename] = JSON.parse(JSON.stringify({ note, steps, seed, before, parts, layout }));
     }
     // it always opens on the last picture, one at a time
-    node.studioBench = { notes, compare: Boolean(saved.compare), picks: (saved.picks || []).map((id) => String(id).split("/").pop()),
+    node.studioBench = { notes, compare: Boolean(saved.compare), draft: Boolean(saved.draft), picks: (saved.picks || []).map((id) => String(id).split("/").pop()),
       at: { inputs: null, outputs: null }, grid: { inputs: false, outputs: false }, feed: null, asking: null };
   }
   return node.studioBench;
@@ -228,7 +228,7 @@ function saveBench(node) {
     bench.picks = bench.picks.filter((id) => known.has(id));
     bench.notes = Object.fromEntries(Object.entries(bench.notes).filter(([id]) => known.has(id)));
   }
-  widget(node, "state").value = JSON.stringify({ picks: bench.picks, compare: bench.compare, notes: bench.notes });
+  widget(node, "state").value = JSON.stringify({ picks: bench.picks, compare: bench.compare, draft: bench.draft, notes: bench.notes });
 }
 /** Puts a picture of the folder in the centre of its carousel. */
 function show(node, id) {
@@ -393,7 +393,7 @@ function setupStudio(node) {
       line("Remove background", (click) => use(click, "background", [item]), many || !resultOf("background")),
       { content: "Assign to slot", disabled: many || !slots, has_submenu: true, submenu: { options: PLACES.map((place) => line(numbered(place), () => toSlot(item, place))) } },
       null,
-      line(`Save${count}`, () => saveAll(items), !drafts),
+      ...(drafts ? [line(`Save${count}`, () => saveAll(items))] : []),
       line("Show in the folder", () => ask("open", item.file)),
       line(`Delete${count}`, () => askDelete(side, items)),
     ], { event, className: "dark", title: many ? `${items.length} selected` : id });
@@ -467,7 +467,7 @@ function setupStudio(node) {
       ? [button("‹", go(-1), { off: list.length < 2, title: "Newer" }), picture(side, list[at - 1], "aside"), picture(side, item, "centre"), picture(side, list[at + 1], "aside"),
         button("›", go(1), { off: list.length < 2, title: "Older" })]
       : [el("p", { textContent: folder.problem || (!folder.ready ? "Reading the folder…" : input ? "Load a picture, drop it here, or click here and press Ctrl+V" : "The results appear here") })]));
-    parts.about.textContent = item ? [item.note || item.id, `${item.width}×${item.height}`, item.seed !== undefined && `seed ${item.seed}`, item.parts > 1 && `${item.parts} joined`]
+    parts.about.textContent = item ? [!item.kept && "DRAFT", item.note || item.id, `${item.width}×${item.height}`, item.seed !== undefined && `seed ${item.seed}`, item.parts > 1 && `${item.parts} joined`]
       .filter(Boolean).join(" · ") : "";
 
     const asking = bench.asking?.side === side && bench.asking, used = usedPictures(), busy = asking && asking.ids.filter((id) => used.has(id)).map((id) => used.get(id));
@@ -480,8 +480,7 @@ function setupStudio(node) {
     const off = (flow) => ({ off: !item || !resultOf(flow) });
     parts.tools.replaceChildren(
       ...(input ? [button("Load", () => picker.click(), { main: true })]
-        : [button(item && !drafts ? "Saved" : drafts > 1 ? `Save ${drafts}` : "Save", () => saveAll(items),
-          { off: !drafts, title: "Moves it out of the drafts, which are emptied when ComfyUI starts" })]),
+        : drafts ? [button(drafts > 1 ? `Save ${drafts}` : "Save", () => saveAll(items), { main: true, title: "A draft: it is deleted when ComfyUI starts, unless you save it" })] : []),
       button(items.length > 1 ? `Edit ${items.length}` : "Edit", (event) => use(event, "edit", items), { ...off("edit"), title: how("Opens EDIT with this picture") }), ...Object.keys(LIMITS).map((limit) => {
         const done = item && reached(item, limit);
         return button(`Enlarge ${limit}`, (event) => enlargeTo(event, item, limit), { off: off("upscale").off || done, title: done ? `Already ${limit}` : how(`Opens ENLARGE, ready for ${LIMITS[limit]}`) });
@@ -514,7 +513,9 @@ function setupStudio(node) {
       button("Join selected", (event) => use(event, "join", picked), { off: picked.length < 2 || !resultOf("join"), title: "Select at least two pictures" }),
       button("Edit selected", (event) => use(event, "edit", picked), { off: !picked.length || !resultOf("edit") }),
       button("Clear selection", () => clearPicks(node), { off: !picked.length }),
-      el("i", { className: "mlb-line" }), el("button", { type: "button", className: blurred() ? "on" : "", textContent: "Blur pictures",
+      el("i", { className: "mlb-line" }), el("button", { type: "button", className: bench.draft ? "on" : "", textContent: bench.draft ? "Drafts: on" : "Drafts: off",
+        title: "Off: every result is saved. On: the new results are drafts, deleted when ComfyUI starts unless you save them", on: { click: attempt(() => { bench.draft = !bench.draft; saveBench(node); }) } }),
+      el("button", { type: "button", className: blurred() ? "on" : "", textContent: "Blur pictures",
         title: "Hides the pictures behind a blur, only on this screen: the files do not change", on: { click: attempt(() => blur(!blurred())) } }),
       el("small", { textContent: "Click: opens the flow · Ctrl + click: starts it" }));
     for (const side of SIDES) paintSide(side);

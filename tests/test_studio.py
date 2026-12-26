@@ -410,18 +410,29 @@ class Shelf(unittest.TestCase):
 
     def test_saving_moves_the_result_and_its_name_stays_valid(self):
         image = torch.full((1, 8, 12, 3), 0.5)
-        made = shelf.draft(image, "Edited")
-        self.assertEqual(shelf.draft(image.clone(), "Enlarged"), made)
+        made = shelf.store(image, "Edited", draft=True)
+        self.assertEqual(made.parent.name, "Drafts")
+        self.assertEqual(shelf.store(image.clone(), "Enlarged", draft=True), made)
         kept = shelf.keep(made.name)
         self.assertEqual((shelf.find(made.name), shelf.keep(made.name), len(self.names())), (kept, kept, 1))
         self.assertEqual(kept.parent.name, "Output")
         self.assertEqual(library.shown_picture({"filename": made.name}).shape, (1, 8, 12, 3))
         self.assertEqual(library.kept_picture(f"Image Studio/{made.name}", "slot 1").shape, (1, 8, 12, 3))
-        self.assertEqual(shelf.draft(image, "Edited"), kept)
+        self.assertEqual(shelf.store(image, "Edited", draft=True), kept)
+
+    def test_a_result_is_saved_unless_a_draft_was_asked(self):
+        images = load_nodes("images")
+        make = lambda shade, **asked: images.StudioResult.execute(torch.full((1, 8, 12, 3), shade), "edit", json.dumps({"flow": "edit", **asked}))
+        make(0.2)
+        make(0.4, draft=True)
+        folders = lambda: [name.split("/")[0] for name in self.names()]
+        self.assertEqual(folders(), ["Drafts", "Output"])
+        make(0.4)  # the same picture again, now to keep: it leaves the drafts
+        self.assertEqual(folders(), ["Output", "Output"])
 
     def test_a_start_empties_the_drafts_and_takes_the_old_pictures(self):
-        made = shelf.draft(torch.zeros(1, 8, 12, 3), "Edited")
-        saved = shelf.keep(shelf.draft(torch.ones(1, 8, 12, 3), "Edited").name)
+        made = shelf.store(torch.zeros(1, 8, 12, 3), "Edited", draft=True)
+        saved = shelf.store(torch.ones(1, 8, 12, 3), "Edited")
         (made.parent / "mine.png").write_bytes(self.file((1, 2, 3)))
         shelf.old_folder().mkdir()
         (shelf.old_folder() / "old.png").write_bytes(self.file((9, 9, 9)))
@@ -448,7 +459,7 @@ class Shelf(unittest.TestCase):
         time.sleep(0.05)
         shelf.add(self.file((3, 2, 1), "JPEG"), "second")
         about = {"note": "Generated → Enlarged", "seed": 7, "before": "first.png"}
-        made = shelf.draft(torch.zeros(1, 8, 12, 3), "Enlarged", about)
+        made = shelf.store(torch.zeros(1, 8, 12, 3), "Enlarged", about, draft=True)
         seen = gallery.listing()
         self.assertEqual([item["filename"] for item in seen["inputs"]], ["second.jpg", "first.png"])
         [result] = seen["outputs"]

@@ -79,7 +79,7 @@ def add(data: bytes, title: str) -> Path:
     return path
 
 
-def draft(image, made: str, about: dict | None = None) -> Path:
+def store(image, made: str, about: dict | None = None, *, draft=False) -> Path:
     """Stores the result of a flow, with a line inside the file that says how it was made. The same pixels keep the same file."""
     from PIL.PngImagePlugin import PngInfo
 
@@ -88,8 +88,8 @@ def draft(image, made: str, about: dict | None = None) -> Path:
     ending = f"-{takes.fingerprint(image.mul(255).round())[:16]}.png"
     for path in files():
         if path.name.endswith(ending):
-            return path
-    path = folder(DRAFTS) / f"{made}{ending}"
+            return path if draft else keep(path.name)
+    path = folder(DRAFTS if draft else OUTPUT) / f"{made}{ending}"
     note = PngInfo()
     note.add_itxt(gallery.NOTE, json.dumps(about or {}, ensure_ascii=False))
     takes.save_frame(path, image[0], pnginfo=note)

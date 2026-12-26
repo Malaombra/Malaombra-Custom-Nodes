@@ -94,7 +94,7 @@ export function pictureGrid(on) {
         node.pick.classList.toggle("on", order >= 0);
         node.pick.textContent = order >= 0 ? order + 1 : "";
         node.goes.hidden = !feed.includes(item.id);
-        node.badge.textContent = slot ? `slot ${slot}` : item.kept ? "" : "not saved";
+        node.badge.textContent = slot ? `slot ${slot}` : item.kept ? "" : "draft";
         node.title = [item.id, `${item.width}×${item.height}`, item.note].filter(Boolean).join("\n");
       }
     },
