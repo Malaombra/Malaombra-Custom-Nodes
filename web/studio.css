@@ -54,6 +54,7 @@
 .mlb-column[hidden] { display:none; }
 .mlb-side:focus { outline:2px solid #4f8fd6; outline-offset:-2px; } .mlb-side:focus:not(:focus-visible) { outline:1px solid #4f8fd6; }
 .mlb-offer { display:flex; align-items:center; justify-content:center; gap:8px; padding:4px; border-radius:6px; background:#24507f; } .mlb-offer[hidden] { display:none; }
+.mlb-fit.clear { background:repeating-conic-gradient(#8a8a8a 0 25%, #6e6e6e 0 50%) 0 0/24px 24px; } /* the usual squares under a transparent picture */
 .mlb-compare { position:absolute; inset:0; cursor:ew-resize; touch-action:none; } .mlb-compare img { clip-path:inset(0 calc(100% - var(--split)) 0 0); background:#0c0c0c; }
 .mlb-compare i { position:absolute; top:0; bottom:0; left:var(--split); width:3px; margin-left:-1px; background:#fff; box-shadow:0 0 5px #000; }
 .mlb-compare i::after { content:"‹ ›"; position:absolute; top:50%; left:50%; width:34px; height:34px; transform:translate(-50%,-50%); display:grid; place-items:center; border-radius:50%; background:#fff; color:#222; font:bold 15px Arial,sans-serif; }

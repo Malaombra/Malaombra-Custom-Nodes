@@ -27,13 +27,14 @@ def read(path: Path) -> dict | None:
             if picture.format in ("JPEG", "MPO", "TIFF", "WEBP") and picture.getexif().get(274, 1) >= 5:
                 width, height = height, width
             note = picture.info.get(NOTE)
+            clear = "A" in picture.getbands() or "transparency" in picture.info
     except (OSError, SyntaxError, ValueError, Image.DecompressionBombError):
         return None
     try:
         made = json.loads(note) if isinstance(note, str) else {}
     except json.JSONDecodeError:
         made = {}
-    return {**(made if isinstance(made, dict) else {}), "width": width, "height": height}
+    return {**(made if isinstance(made, dict) else {}), "width": width, "height": height, "clear": clear}
 
 
 def born(stat: os.stat_result) -> float:

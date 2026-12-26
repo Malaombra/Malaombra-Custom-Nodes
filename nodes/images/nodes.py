@@ -67,15 +67,38 @@ def picture_size(shape, size, width, height, automatic=(1, 1)) -> tuple[int, int
     return (long, short) if a >= b else (short, long)
 
 
+def own_colour(image, mask):
+    """The colour of the subject alone: hair and soft edges lose the old background that shines through them."""
+    import torch
+
+    def blur(values, size):
+        for kernel, pad in (((size, 1), (size // 2, 0)), ((1, size), (0, size // 2))):
+            values = torch.nn.functional.avg_pool2d(values, kernel, stride=1, padding=pad, count_include_pad=False)
+        return values
+
+    picture, mask = image[..., :3].movedim(-1, 1), mask[:, None]
+    subject = picture
+    for size in (91, 7):
+        near, share = blur(subject * mask, size), blur(mask, size)
+        behind = blur(picture * (1 - mask), size) / (1 - share + 1e-5)
+        subject = near / (share + 1e-5)
+        subject = (subject + mask * (picture - mask * subject - (1 - mask) * behind)).clamp(0, 1)
+    return subject.movedim(1, -1)
+
+
 def on_plain(image, mask, colour, margin: float, crop: bool):
-    """What the mask keeps, over a plain colour. Returns the picture and the outline."""
+    """What the mask keeps, over a plain colour, or over nothing when the colour is None. Returns the picture and the outline."""
     import torch
 
     mask = mask.reshape(image.shape[0], *mask.shape[-2:]).to(image)
     if mask.shape[1:] != image.shape[1:3]:
         mask = torch.nn.functional.interpolate(mask[:, None], size=image.shape[1:3], mode="bilinear")[:, 0]
-    background = plain(image.shape[2], image.shape[1], colour).to(image)
-    result = image[..., :3] * mask[..., None] + background * (1 - mask[..., None])
+    if colour is None:
+        # what cannot be seen is black: the old background must not stay hidden in the file
+        result = torch.cat((own_colour(image, mask) * (mask[..., None] > 0), mask[..., None]), -1)
+    else:
+        background = plain(image.shape[2], image.shape[1], colour).to(image)
+        result = image[..., :3] * mask[..., None] + background * (1 - mask[..., None])
     if crop:
         box = subject_box(mask[0])
         if box is None:
@@ -248,17 +271,18 @@ class PlainBackground(io.ComfyNode):
     def define_schema(cls):
         return io.Schema(
             node_id="MalaombraPlainBackground", display_name="Subject on a Plain Colour", category=STEPS,
-            description="Keeps what the mask shows and puts it on a plain colour, so the old background never enters the video.",
+            description="Keeps what the mask shows and puts it on a plain colour, or on nothing: then the picture is transparent.",
             inputs=[
                 io.Image.Input("image"), io.Mask.Input("mask"),
                 io.String.Input("colour", default="#D8D8D8", tooltip="Plain background colour"),
                 io.Boolean.Input("crop", default=True, tooltip="Cuts the empty space around the person: more of the picture is used"),
-                io.Float.Input("margin", default=0.04, min=0.0, max=0.5, step=0.01)],
+                io.Float.Input("margin", default=0.04, min=0.0, max=0.5, step=0.01),
+                io.Boolean.Input("transparent", default=False, tooltip="No background at all: a PNG with transparency")],
             outputs=[io.Image.Output(display_name="image"), io.Mask.Output(display_name="mask")])
 
     @classmethod
-    def execute(cls, image, mask, colour, crop, margin) -> io.NodeOutput:
-        return io.NodeOutput(*on_plain(image, mask, parse_colour(colour), margin, crop))
+    def execute(cls, image, mask, colour, crop, margin, transparent=False) -> io.NodeOutput:
+        return io.NodeOutput(*on_plain(image, mask, None if transparent else parse_colour(colour), margin, crop))
 
 
 class FaceCloseUp(io.ComfyNode):
@@ -533,7 +557,7 @@ class StudioResult(io.ComfyNode):
 
     @classmethod
     def execute(cls, image, flow, request="") -> io.NodeOutput:
-        image = image[:1, ..., :3].clamp(0, 1)
+        image = image[:1, ..., :4].clamp(0, 1)
         asked = json.loads(request or "{}")
         known = {path.name for path in shelf.files()}
         path = shelf.store(image, MADE[flow], asked.get("about") or {}, draft=bool(asked.get("draft")))

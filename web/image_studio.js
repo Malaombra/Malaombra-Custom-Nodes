@@ -100,7 +100,9 @@ const RULES = {
     const creative = String(value(node, "method")).startsWith("creative");
     return { off: { strength: !creative, prompt: !creative, seedvr_file: !String(value(node, "method")).startsWith("faithful") } };
   },
+  background: (node) => ({ off: { colour: Boolean(value(node, "transparent")) } }),
 };
+const RULED = { generate: "turbo", edit: "turbo", upscale: "up_to", background: "transparent" }; // a field that only the node of that flow has
 
 let presets = {}; // name -> text, as nodes/images/nodes.py has them
 /**
@@ -439,7 +441,7 @@ function setupStudio(node) {
       dblclick: () => { if (centre) showGrid(side, true); },
       contextmenu: (event) => { event.preventDefault(); event.stopPropagation(); select(node, item.id); menu(event, side, item.id); } } });
     // the frame has the shape of the picture, so the circle lies on its corner
-    const fit = el("div", { className: "mlb-fit" }, image);
+    const fit = el("div", { className: item.clear ? "mlb-fit clear" : "mlb-fit" }, image);
     fit.style.setProperty("--shape", (item.width || 1) / (item.height || 1));
     box.append(fit);
     if (centre && side === "outputs" && bench.compare && item.before) fit.append(slider(item));
@@ -640,7 +642,7 @@ function setupResult(node) {
   node.studioSay = (text, kind = "") => { status.textContent = status.title = text; status.className = `mlb-state ${kind}`; };
   panel(node, 100, el("div", { className: "mlb mlb-card" }, status, back));
   node.studioRefresh = () => {
-    const flow = value(node, "flow"), maker = RULES[flow] && owner(flow, flow === "upscale" ? "up_to" : "turbo");
+    const flow = value(node, "flow"), maker = RULES[flow] && owner(flow, RULED[flow]);
     if (maker) govern(maker, RULES[flow]);
     if (flow === "edit" && maker) fillPrompt(maker);
   };

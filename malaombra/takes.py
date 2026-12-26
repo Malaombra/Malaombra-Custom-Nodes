@@ -175,7 +175,7 @@ def preview(path: Path) -> dict:
 def save_frame(path: Path, frame: torch.Tensor, **more):
     from PIL import Image
 
-    Image.fromarray(frame[..., :3].mul(255).round().clamp(0, 255).byte().cpu().numpy()).save(path, **more)
+    Image.fromarray(frame[..., :4].mul(255).round().clamp(0, 255).byte().cpu().numpy()).save(path, **more)
 
 
 def load_frame(path: Path) -> torch.Tensor:

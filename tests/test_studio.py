@@ -359,6 +359,19 @@ class Nodes(unittest.TestCase):
         result, _ = images.on_plain(image, mask, (0.0, 0.0, 0.0), 0, False)
         self.assertEqual(float(result[0, 0, 0, 0]), 0)
 
+    def test_transparent_keeps_only_the_subject(self):
+        images = load_nodes("images")
+        red, green = torch.tensor([0.9, 0.1, 0.1]), torch.tensor([0.1, 0.8, 0.1])
+        mask = torch.zeros(1, 60, 60)
+        mask[:, 20:40, 20:40], mask[:, 20:40, 40] = 1, 0.5
+        image = red * mask[..., None] + green * (1 - mask[..., None])
+        result, _ = images.PlainBackground.execute(image, mask, "not read", False, 0, True).result
+        self.assertEqual(tuple(result.shape), (1, 60, 60, 4))
+        self.assertTrue(torch.equal(result[..., 3], mask))
+        self.assertFalse(bool(result[mask == 0].any()))
+        self.assertTrue(torch.allclose(result[0, 30, 30, :3], red, atol=0.02))
+        self.assertTrue(torch.allclose(result[0, 30, 40, :3], red, atol=0.1))  # half green in the photo
+
     def test_only_the_chosen_flow_gets_pictures(self):
         images = load_nodes("images")
         self.addCleanup(setattr, images.library, "shown_picture", images.library.shown_picture)
@@ -440,6 +453,20 @@ class Shelf(unittest.TestCase):
         self.assertEqual(self.names(), ["Drafts/mine.png", "Input/old.png", f"Output/{saved.name}"])
         self.assertFalse(shelf.old_folder().exists())
         self.assertTrue(library.kept_file("malaombra/old.png", "slot 1").is_file())
+
+    def test_a_transparent_result_stays_transparent(self):
+        from PIL import Image
+
+        images = load_nodes("images")
+        image = torch.ones(1, 8, 12, 4)
+        image[:, :, :6] = 0
+        images.StudioResult.execute(image, "background", "")
+        [item] = gallery.listing()["outputs"]
+        self.assertTrue(item["clear"])
+        with Image.open(shelf.find(item["filename"])) as saved:
+            self.assertEqual((saved.mode, saved.getpixel((0, 0)), saved.getpixel((9, 0))), ("RGBA", (0, 0, 0, 0), (255, 255, 255, 255)))
+        shown = library.shown_picture({"filename": item["filename"]})
+        self.assertAlmostEqual(float(shown[0, 0, 0, 0]), 216 / 255, delta=0.01)
 
     def test_only_pictures_of_the_studio_are_found(self):
         (self.base / "ComfyUI/secret.png").write_bytes(b"x")
