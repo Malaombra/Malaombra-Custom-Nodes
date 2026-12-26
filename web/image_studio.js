@@ -1,6 +1,6 @@
 import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
-import { copyPreview, el, find, groupOf, panel, setValue, stepTitle, value, viewUrl, widget } from "./common.js";
+import { ask, el, find, govern, groupOf, panel, setValue, stepTitle, value, viewUrl, widget } from "./common.js";
 
 const STUDIO = "MalaombraImageStudio", RESULT = "MalaombraStudioResult", SLOTS = "MalaombraSceneReferences";
 const FLOWS = { generate: "Generate", edit: "Edit", join: "Join", upscale: "Enlarge", background: "Background" };
@@ -26,10 +26,33 @@ function writeSlots(node, slots) {
   setValue(node, "slots", JSON.stringify(slots));
   node.studioRefresh?.();
 }
-const fileName = (file) => [file.subfolder, file.filename].filter(Boolean).join("/");
-function inputFile(name) {
-  const at = name.lastIndexOf("/");
-  return { filename: name.slice(at + 1), subfolder: at < 0 ? "" : name.slice(0, at), type: "input" };
+/** A picture is known by its name: the server finds its folder. "malaombra" is where the pictures were before. */
+const HOME = "Image Studio";
+function slotFile(name) {
+  const at = name.lastIndexOf("/"), folder = at < 0 ? "" : name.slice(0, at), filename = name.slice(at + 1);
+  return [HOME, "malaombra"].includes(folder) ? { filename, type: "studio" } : { filename, subfolder: folder, type: "input" };
+}
+const entry = (item) => ({ ...item, id: item.file.filename, file: { filename: item.file.filename, type: "studio" } });
+
+// -- sizes: the same sums as nodes/images/nodes.py ----------------------------------
+
+const near16 = (number) => Math.floor(number / 16 + 0.5) * 16;
+/** The pixels that a flow will make, or null when the first picture or the task decides them. */
+function pixels(maker) {
+  const shape = value(maker, "shape");
+  if (shape === "width × height") return ["width", "height"].map((name) => Math.floor(value(maker, name) / 16) * 16);
+  const ratio = /^(\d+):(\d+)/.exec(shape || ""), long = parseInt(value(maker, "size"));
+  if (!ratio || !long) return null;
+  const [a, b] = [Number(ratio[1]), Number(ratio[2])], short = Math.max(256, near16(long * Math.min(a, b) / Math.max(a, b)));
+  return a >= b ? [long, short] : [short, long];
+}
+/** The size of an enlarged picture, or null when it is already as large as the limit. */
+function enlarged(item, maker) {
+  const factor = parseInt(value(maker, "upscale").replace(/\D+/, "")), limit = parseInt(/\((\d+)/.exec(value(maker, "up_to"))[1]);
+  const long = Math.max(item.width, item.height), short = Math.min(item.width, item.height);
+  if (long > limit - 16) return null;
+  const side = long * factor <= limit ? near16(short * factor) : Math.max(16, Math.floor(short * limit / long / 16) * 16);
+  return [item.width, item.height].map((size) => near16(size * side / short));
 }
 
 // -- the flows ----------------------------------------------------------------------
@@ -44,6 +67,22 @@ function switchFlow(flow, on) {
 }
 /** The node of a flow that has this field: the subgraph shows the fields of its steps. */
 const owner = (flow, field) => { const end = resultOf(flow); return end && groupOf(end).find((node) => node !== end && widget(node, field)); };
+/** Which fields of a flow act now. The others are grey, or not shown at all. */
+const RULES = {
+  generate(node) {
+    const negative = value(node, "negative"), turbo = value(node, "turbo") && !negative, custom = value(node, "shape") === "width × height";
+    return { off: { turbo: negative, steps: turbo, cfg: turbo || negative, sampler_name: turbo, scheduler: turbo, width: !custom, height: !custom, size: custom },
+      hidden: { negative_prompt: !negative, negative_strength: !negative } };
+  },
+  edit(node) {
+    const { off, hidden } = RULES.generate(node);
+    return { off: { ...off, cfg: off.steps }, hidden };
+  },
+  upscale(node) {
+    const creative = String(value(node, "method")).startsWith("creative");
+    return { off: { strength: !creative, prompt: !creative, seedvr_file: !String(value(node, "method")).startsWith("faithful") } };
+  },
+};
 const freshSeed = (end) => end.properties?.malaombraFreshSeed !== false;
 
 let starting = Promise.resolve();
@@ -53,6 +92,8 @@ function start(flow, items = []) {
     const studio = find(STUDIO), end = resultOf(flow);
     if (!end) throw new Error("This flow is not in the workflow");
     if (end.mode !== ON) throw new Error("This flow is off: switch it on above");
+    const larger = flow === "upscale" && owner(flow, "up_to"), size = larger && enlarged(items[0], larger);
+    if (larger && !size) return studio.studioTell(`This picture is already ${value(larger, "up_to").split(" ")[0]}: there is nothing to enlarge`);
     const maker = ["generate", "edit"].includes(flow) && owner(flow, "seed");
     if (maker && freshSeed(end)) setValue(maker, "seed", Math.floor(Math.random() * 0xffffffff));
     const steps = [...(items.length === 1 && items[0].steps || []), MADE[flow]];
@@ -65,7 +106,7 @@ function start(flow, items = []) {
     const request = JSON.stringify({ flow, pictures: items.map((item) => item.file), about });
     if (studio) widget(studio, "request").value = request;
     widget(end, "request").value = request;
-    if (studio) { studio.studioFlow = flow; studio.studioTell(`${FLOWS[flow]} · waiting…`, "work"); }
+    if (studio) { studio.studioFlow = flow; studio.studioTell(`${FLOWS[flow]}${size ? ` · ${items[0].width}×${items[0].height} → ${size.join("×")}` : ""} · waiting…`, "work"); }
     await app.queuePrompt(0, 1, [String(end.id)]);
     const wrong = Object.values(app.lastNodeErrors || {})[0]?.errors?.[0];
     if (wrong) throw new Error([wrong.message, wrong.details].filter(Boolean).join(": "));
@@ -80,7 +121,9 @@ function readBench(node) {
   if (!node.studioBench) {
     let saved = {};
     try { saved = JSON.parse(value(node, "state") || "{}"); } catch { /* a damaged list starts empty */ }
-    node.studioBench = { inputs: saved.inputs || [], outputs: saved.outputs || [], at: { inputs: 0, outputs: 0, ...saved.at }, picks: saved.picks || [] };
+    const listed = (items) => (items || []).filter((item) => item.file?.filename).map(entry);
+    node.studioBench = { inputs: listed(saved.inputs), outputs: listed(saved.outputs), at: { inputs: 0, outputs: 0, ...saved.at },
+      picks: (saved.picks || []).map((id) => String(id).split("/").pop()) };
   }
   return node.studioBench;
 }
@@ -93,9 +136,8 @@ function saveBench(node) {
 }
 /** Puts a picture in a carousel and shows it. The same file is never listed twice. */
 function addPicture(node, side, item) {
-  const bench = readBench(node), id = `${item.file.type}/${fileName(item.file)}`;
-  const known = bench[side].findIndex((other) => other.id === id);
-  if (known < 0) bench[side].push({ ...item, id });
+  const bench = readBench(node), known = bench[side].findIndex((other) => other.id === item.file.filename);
+  if (known < 0) bench[side].push(entry(item));
   bench.at[side] = known < 0 ? bench[side].length - 1 : known;
   saveBench(node);
   node.studioPaint();
@@ -110,28 +152,38 @@ function sizeOf(file) {
     image.src = viewUrl(file);
   });
 }
+const receive = async (node, file) => addPicture(node, "inputs", { file, note: file.filename, ...await sizeOf(file) });
 async function upload(node, files) {
-  for (const file of files) {
-    if (!file.type.startsWith("image/")) continue;
-    const body = new FormData();
-    body.append("image", file);
-    body.append("subfolder", "malaombra");
-    const response = await api.fetchApi("/upload/image", { method: "POST", body });
-    if (!response.ok) throw new Error(`${file.name}: ${response.status}`);
-    const stored = await response.json();
-    const kept = { filename: stored.name, subfolder: stored.subfolder || "", type: "input" };
-    addPicture(node, "inputs", { file: kept, note: file.name, ...await sizeOf(kept) });
-  }
+  for (const file of files) if (file.type.startsWith("image/")) await receive(node, await ask(`load?${new URLSearchParams({ title: file.name })}`, file));
 }
 
+// -- the clipboard: the server tells whether a picture is copied, because a page inside another may not ask the browser
+
+let copied = { number: 0, picture: false }, answered = -1;
+async function lookAtClipboard() {
+  if (document.visibilityState !== "visible" || !find(STUDIO)) return;
+  try { copied = await ask("clipboard"); } catch { copied = { number: 0, picture: false }; }
+  find(STUDIO)?.studioOffer?.();
+}
+async function paste(node) {
+  const { pictures } = await ask("paste", {});
+  answered = copied.number;
+  for (const file of pictures) await receive(node, file);
+}
+
+/** Takes a result out of the drafts. It is moved, not copied: there is always one file. */
+async function keep(node, item) {
+  await ask("keep", item.file);
+  item.kept = true;
+  saveBench(node);
+}
 async function assign(node, item, key) {
   const slotsNode = find(SLOTS);
   if (!slotsNode) throw new Error("Add the Scene References node");
-  // a result is copied next to the workflow's own pictures, so the slot keeps it after a restart
-  const file = item.file.type === "temp" ? { ...await copyPreview("keep", item.file), type: "input" } : item.file;
+  await keep(node, item); // a slot keeps its picture after a restart
   const slots = slotsOf(slotsNode), before = slots[key] || {};
   slots[key] = { name: before.name || "", note: before.note || "", ...(before.face_of ? { face_of: before.face_of } : {}),
-    file: fileName(file), ...(item.parts > 1 ? { parts: item.parts, layout: item.layout } : {}) };
+    file: `${HOME}/${item.file.filename}`, ...(item.parts > 1 ? { parts: item.parts, layout: item.layout } : {}) };
   writeSlots(slotsNode, slots);
 }
 
@@ -161,6 +213,25 @@ function setupStudio(node) {
     event.stopPropagation();
     attempt(() => upload(node, [...event.dataTransfer.files]))();
   });
+  // a click on the carousel gives it the keyboard, so Ctrl+V arrives here and not to the canvas
+  const inputs = sides.inputs.box;
+  inputs.tabIndex = -1;
+  inputs.addEventListener("click", (event) => { if (event.target !== sides.inputs.slot) inputs.focus({ preventScroll: true }); });
+  inputs.addEventListener("paste", (event) => {
+    const files = [...event.clipboardData?.files || []].filter((file) => file.type.startsWith("image/"));
+    event.preventDefault();
+    event.stopPropagation();
+    attempt(async () => {
+      if (copied.number) await lookAtClipboard();
+      if (copied.picture) await paste(node);
+      else if (files.length) await upload(node, files);
+      else tell("No picture is copied");
+    })();
+  });
+  const offer = el("div", { className: "mlb-offer", hidden: true }, el("span", { textContent: "A picture is copied" }),
+    button("Paste it here", () => paste(node), { main: true, title: "Or click the carousel and press Ctrl+V" }), button("×", () => { answered = copied.number; }, { title: "Not this one" }));
+  inputs.prepend(offer);
+  node.studioOffer = () => { offer.hidden = !copied.picture || copied.number === answered; };
 
   const pick = (id) => {
     const bench = readBench(node);
@@ -173,8 +244,14 @@ function setupStudio(node) {
     if (!item) return el("div", { className: `mlb-shot ${place}` });
     const order = bench.picks.indexOf(item.id);
     const image = el("img", { src: viewUrl(item.file), draggable: false, title: item.note || "" });
-    // a preview does not survive a restart of ComfyUI: it leaves the list by itself
-    image.addEventListener("error", () => { bench[side] = bench[side].filter((other) => other !== item); saveBench(node); paint(); }, { once: true });
+    // a draft does not survive a restart of ComfyUI: it leaves the list by itself
+    image.addEventListener("error", async () => {
+      const answer = await api.fetchApi(`/malaombra/studio/picture?${new URLSearchParams({ filename: item.file.filename })}`).then((reply) => reply.json()).catch(() => null);
+      if (!answer?.gone) return; // ComfyUI is closed, restarting or not updated yet: nothing is lost
+      bench[side] = bench[side].filter((other) => other !== item);
+      saveBench(node);
+      paint();
+    }, { once: true });
     const box = el("div", { className: `mlb-shot ${place}`, on: { click: () => { bench.at[side] = index; saveBench(node); paint(); } } });
     // the frame has the shape of the picture, so the circle lies on its corner
     const fit = el("div", { className: "mlb-fit" }, image);
@@ -190,14 +267,16 @@ function setupStudio(node) {
     parts.head.replaceChildren(el("b", { textContent: (input ? "Your pictures" : "Results") }), el("span", { textContent: list.length ? `${at + 1}/${list.length}` : "" }));
     parts.stage.replaceChildren(...(item
       ? [button("‹", go(-1), { off: list.length < 2 }), picture(side, at - 1, "aside"), picture(side, at, "centre"), picture(side, at + 1, "aside"), button("›", go(1), { off: list.length < 2 })]
-      : [el("p", { textContent: (input ? "Load a picture, or drop it here" : "The results appear here") })]));
+      : [el("p", { textContent: (input ? "Load a picture, drop it here, or click here and press Ctrl+V" : "The results appear here") })]));
     parts.about.textContent = item ? [item.note, `${item.width}×${item.height}`, item.seed !== undefined && `seed ${item.seed}`, item.parts > 1 && `${item.parts} joined`].filter(Boolean).join(" · ") : "";
     const send = (flow) => () => start(flow, [item]);
     const off = (flow) => ({ off: !item || !isOn(flow) });
     parts.tools.replaceChildren(
       ...(input ? [button("Load", () => picker.click(), { main: true })]
-        : [button("Save", async () => tell("Saved: " + (await copyPreview("save", item.file, item.steps?.at(-1) || "image")).filename), { off: !item })]),
+        : [button(item?.kept ? "Saved" : "Save", async () => { await keep(node, item); tell(`Saved in ${HOME}/Output: ${item.file.filename}`); },
+          { off: !item || item.kept, title: "Moves it out of the drafts, which are emptied when ComfyUI starts" })]),
       button("Edit", send("edit"), off("edit")), button("Enlarge", send("upscale"), off("upscale")), button("Remove background", send("background"), off("background")),
+      button("Open folder", () => ask("open", item ? item.file : {}), { title: "Shows this picture in its folder" }),
       button("×", () => { bench[side] = list.filter((other) => other !== item); saveBench(node); }, { off: !item, title: "Remove from the list" }));
     if (document.activeElement !== parts.slot) {
       const slotsNode = find(SLOTS), slots = slotsNode ? slotsOf(slotsNode) : {}, chosen = parts.slot.value || "1";
@@ -229,6 +308,7 @@ function setupStudio(node) {
         on: { click: attempt(() => switchFlow(flow, !on)) } });
     }));
     for (const side of SIDES) paintSide(side);
+    node.studioOffer();
     painted = signature();
   }
   const signature = () => JSON.stringify([value(node, "state"), Object.keys(FLOWS).map((flow) => resultOf(flow)?.mode), value(find(SLOTS) || node, "slots"),
@@ -256,7 +336,7 @@ function setupSlots(node) {
     const box = el("div", { className: `mlb-slot ${kind}${full ? " full" : ""}` },
       el("header", {}, el("b", { textContent: numbered(place) }), full ? el("button", { type: "button", textContent: "×", title: "Remove",
         on: { click: () => { const slots = slotsOf(node); delete slots[key]; writeSlots(node, slots); } } }) : ""),
-      el("div", { className: "mlb-frame" }, full ? el("img", { src: viewUrl(inputFile(slot.file)), draggable: false }) : el("p", { textContent: "empty" })));
+      el("div", { className: "mlb-frame" }, full ? el("img", { src: viewUrl(slotFile(slot.file)), draggable: false }) : el("p", { textContent: "empty" })));
     if (mentions) box.append(el("code", { textContent: mentions, title: "Write this in the prompt" }));
     if (!full || kind === "frame") return box;
     if (kind === "person") box.append(field(key, "name", slot.name, (joined ? "names, in order: Anna, Marco" : "name")));
@@ -295,20 +375,20 @@ function setupResult(node) {
       await start(flow, picked.length ? picked : [centre]);
     } catch (error) { studio?.studioTell(`Error: ${error.message || error}`, "bad"); }
   } } });
-  const bar = el("div", { className: "mlb-column" }, make, el("label", {}, fresh, " new seed every time"));
-  panel(node, 52, el("div", { className: "mlb" }, bar));
+  const result = el("span", { className: "mlb-about" });
+  const bar = el("div", { className: "mlb-column" }, make, result, el("label", {}, fresh, " new seed every time"));
+  panel(node, 76, el("div", { className: "mlb" }, bar));
   node.studioRefresh = () => {
     const flow = value(node, "flow");
     bar.hidden = !["generate", "edit"].includes(flow);
     make.textContent = FLOWS[flow];
     make.disabled = node.mode !== ON;
     fresh.checked = freshSeed(node);
+    const maker = RULES[flow] && owner(flow, flow === "upscale" ? "up_to" : "turbo");
+    if (maker) govern(maker, RULES[flow]);
     if (bar.hidden) return;
-    const maker = owner(flow, "turbo");
-    if (!maker) return;
-    const turbo = value(maker, "turbo"), custom = value(maker, "shape") === "width × height";
-    const off = { steps: turbo, cfg: turbo, sampler_name: turbo, scheduler: turbo, width: !custom, height: !custom, size: custom };
-    for (const [name, state] of Object.entries(off)) if (widget(maker, name)) widget(maker, name).disabled = Boolean(state);
+    const size = owner(flow, "size") && pixels(owner(flow, "size"));
+    result.textContent = size ? `${size.join(" × ")} px` : "shape chosen by itself";
   };
   node.studioRefresh();
 }
@@ -354,5 +434,6 @@ app.registerExtension({
     api.addEventListener("execution_error", ({ detail }) => { const studio = say(detail.exception_message, "bad"); if (studio) studio.studioFlow = null; });
     api.addEventListener("execution_interrupted", () => { const studio = say("Stop"); if (studio) studio.studioFlow = null; });
     setInterval(() => { for (const node of app.graph?._nodes || []) if (SETUPS[node.type]) node.studioRefresh?.(); }, 1500);
+    setInterval(lookAtClipboard, 2000);
   },
 });

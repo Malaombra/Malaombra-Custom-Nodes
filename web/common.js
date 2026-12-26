@@ -22,19 +22,21 @@ export function setValue(node, name, next) {
   item.callback?.(next, app.canvas, node);
   node.setDirtyCanvas?.(true, true);
 }
-export const viewUrl = (file) => api.apiURL(`/view?${new URLSearchParams({ filename: file.filename, subfolder: file.subfolder || "", type: file.type })}`);
+export const viewUrl = (file) => api.apiURL(file.type === "studio" ? `/malaombra/studio/picture?${new URLSearchParams({ filename: file.filename })}`
+  : `/view?${new URLSearchParams({ filename: file.filename, subfolder: file.subfolder || "", type: file.type })}`);
 export const clock = (seconds) => `${Math.floor(seconds / 60)}:${String(Math.round(seconds % 60)).padStart(2, "0")}`;
 export const mention = (name) => String(name).trim().replace(/[^\p{L}\p{N}_-]+/gu, "_").replace(/^_+|_+$/g, "").toLowerCase();
 export const copy = (data) => JSON.parse(JSON.stringify(data));
 
-export async function copyPreview(route, file, title) {
-  const response = await api.fetchApi(`/malaombra/studio/${route}`, {
-    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ filename: file.filename, title }),
-  });
-  const answer = await response.json();
-  if (!response.ok) throw new Error(answer.error);
+/** Asks the server of the studio. `body` is a file, or data to send as JSON. */
+export async function ask(route, body) {
+  const response = await api.fetchApi(`/malaombra/studio/${route}`, body === undefined ? {} : {
+    method: "POST", ...(body instanceof Blob ? { body } : { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }) });
+  const answer = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(answer.error || `The studio did not answer (${response.status}): restart ComfyUI`);
   return answer;
 }
+export const copyPreview = (route, file, title) => ask(route, { filename: file.filename, title });
 
 export const work = new Map(); // node id -> what it is doing now
 /** The title of the step that runs now. A step inside a subgraph has an id like "12:5". */
@@ -56,6 +58,32 @@ export function groupOf(anchor) {
     && node.pos[1] >= group.pos[1] && node.pos[1] < group.pos[1] + group.size[1];
   const group = (anchor.graph._groups || []).filter((item) => within(item, anchor)).sort((a, b) => a.size[0] * a.size[1] - b.size[0] * b.size[1])[0];
   return group ? anchor.graph._nodes.filter((node) => within(group, node)) : [anchor];
+}
+
+/**
+ * Greys and hides fields of a node, as `rules(node)` says: { off: { name: true }, hidden: { name: true } }.
+ * ComfyUI holds the fields shown by a subgraph only weakly: when the browser frees memory it makes them again, without
+ * what was written on them. So the rules are applied at every drawing, never once.
+ */
+export function govern(node, rules) {
+  if (node.malaombraRules) return;
+  node.malaombraRules = rules;
+  const prepare = node.updateComputedDisabled;
+  node.updateComputedDisabled = function () {
+    const { off = {}, hidden = {} } = rules(this);
+    let moved = false;
+    for (const item of this.widgets || []) {
+      if (item.name in off && Boolean(item.disabled) !== Boolean(off[item.name])) item.disabled = Boolean(off[item.name]);
+      if (item.name in hidden && Boolean(item.options?.hidden) !== Boolean(hidden[item.name])) {
+        item.options.hidden = Boolean(hidden[item.name]);
+        item.options = item.options; // tells ComfyUI, that reads it only here
+        moved = true;
+      }
+    }
+    const result = prepare?.apply(this, arguments);
+    if (moved) this.arrange?.(); // the other fields take the room left free, or give it back
+    return result;
+  };
 }
 
 /** Text widgets that a panel writes: they are saved but not shown. */

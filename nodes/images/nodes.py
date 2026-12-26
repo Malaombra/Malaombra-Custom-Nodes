@@ -10,10 +10,10 @@ import folder_paths
 from comfy_api.latest import io
 from comfy_execution.graph_utils import ExecutionBlocker
 
-from .malaombra import library, takes
+from .malaombra import library, shelf, takes
 from .malaombra.bridge import run_node
 from .malaombra.models import apply_loras
-from .malaombra.pictures import SHAPES, board, canvas, crop_square, head_box, parse_colour, plain, resize, subject_box
+from .malaombra.pictures import SHAPES, board, crop_square, head_box, parse_colour, plain, resize, subject_box
 
 Models = io.Custom("MALAOMBRA_MODELS")
 Loras = io.Custom("MALAOMBRA_LORAS")
@@ -23,7 +23,7 @@ Seedvr = io.Custom("SEEDVR2_DIT")
 
 CATEGORY = "Malaombra/Images"
 STEPS = f"{CATEGORY}/Steps"
-AREAS = {"draft (0.5 MP)": 512 * 1024, "normal (1 MP)": 1024 * 1024, "large (2 MP)": 1792 * 1152}
+SIZES = [f"{pixels} px" for pixels in (1024, 1280, 1536, 1920, 2048)]
 AUTO, CUSTOM = "automatic", "width × height"
 
 TASKS = {
@@ -60,7 +60,10 @@ WIDE_TASKS = ("character sheet", "place, four angles", "place, one view", "scene
 def picture_size(shape, size, width, height, automatic=(1, 1)) -> tuple[int, int]:
     if shape == CUSTOM:
         return width // 16 * 16, height // 16 * 16
-    return canvas(automatic if shape == AUTO else shape, AREAS[size])
+    a, b = automatic if shape == AUTO else SHAPES[shape]
+    long = int(size.split()[0])  # the panel shows the same numbers: keep the two alike
+    short = max(256, int(long * min(a, b) / max(a, b) / 16 + 0.5) * 16)
+    return (long, short) if a >= b else (short, long)
 
 
 def on_plain(image, mask, colour, margin: float, crop: bool):
@@ -84,11 +87,11 @@ def on_plain(image, mask, colour, margin: float, crop: bool):
     return result, mask
 
 
-FAMILIES = {"Krea 2": "krea", "Qwen 2.1": "qwen"}
+FAMILIES = {"generate": "krea", "edit": "qwen"}
 
 
 def family_input():
-    return io.Combo.Input("family", options=list(FAMILIES), default="Krea 2", tooltip="Its files are chosen in the model nodes")
+    return io.Combo.Input("family", options=list(FAMILIES), default="generate", tooltip="The flow whose files are opened. They are chosen in the model nodes")
 
 
 class LoadModel(io.ComfyNode):
@@ -147,7 +150,7 @@ class QwenTurboFile(io.ComfyNode):
     @classmethod
     def define_schema(cls):
         return io.Schema(
-            node_id="MalaombraQwenTurboFile", display_name="Turbo LoRA of Qwen 2.1", category=STEPS,
+            node_id="MalaombraQwenTurboFile", display_name="Turbo LoRA of the Edits", category=STEPS,
             description="The name of the turbo LoRA chosen in 'Turbo and Tools', for the turbo sampler.",
             inputs=[Models.Input("models")], outputs=[io.String.Output(display_name="turbo_lora")])
 
@@ -155,7 +158,7 @@ class QwenTurboFile(io.ComfyNode):
     def execute(cls, models) -> io.NodeOutput:
         name = models.files.get("qwen_turbo")
         if not name or name == "none":
-            raise ValueError("No turbo LoRA is chosen for Qwen 2.1: switch turbo off, or choose its file in 'Turbo and Tools'")
+            raise ValueError("No turbo LoRA is chosen for the edits: switch turbo off, or choose its file in 'Turbo and Tools'")
         return io.NodeOutput(name)
 
 
@@ -202,7 +205,7 @@ class PictureSize(io.ComfyNode):
                 Pictures.Input("pictures", optional=True, tooltip="With the automatic shape, the first picture gives the shape"),
                 io.String.Input("task", optional=True, force_input=True, tooltip="With the automatic shape, some tasks have a shape of their own"),
                 io.Combo.Input("shape", options=[AUTO, *SHAPES, CUSTOM], default="1:1 square"),
-                io.Combo.Input("size", options=list(AREAS), default="normal (1 MP)"),
+                io.Combo.Input("size", options=SIZES, default="1280 px", tooltip="Pixels of the long side. The shape gives the other one"),
                 io.Int.Input("width", default=1344, min=256, max=4096, step=16, tooltip="Only with the shape 'width × height'"),
                 io.Int.Input("height", default=768, min=256, max=4096, step=16, tooltip="Only with the shape 'width × height'")],
             outputs=[io.Int.Output(display_name="width"), io.Int.Output(display_name="height")])
@@ -234,7 +237,7 @@ class SplitPictures(io.ComfyNode):
     @classmethod
     def execute(cls, pictures) -> io.NodeOutput:
         if len(pictures) > MOST_PICTURES:
-            raise ValueError(f"Qwen 2.1 works on up to {MOST_PICTURES} pictures together and {len(pictures)} are selected")
+            raise ValueError(f"An edit works on up to {MOST_PICTURES} pictures together and {len(pictures)} are selected")
         return io.NodeOutput(*pictures, *[None] * (MOST_PICTURES - len(pictures)))
 
 
@@ -317,6 +320,40 @@ def enlarged_size(image, short_side: int) -> list[int]:
     return [max(16, round(value * short_side / min(width, height) / 16) * 16) for value in (width, height)]
 
 
+FACTORS = {"× 2": 2, "× 4": 4, "× 8": 8}
+LIMITS = {"2K (2048 px)": 2048, "4K (4096 px)": 4096}
+
+
+def enlarged_side(width: int, height: int, factor: int, limit: int) -> int:
+    """The short side after enlarging, or 0 when the picture is already as large as the limit."""
+    short, long = sorted((width, height))
+    if long > limit - 16:
+        return 0
+    if long * factor <= limit:
+        return round(short * factor / 16) * 16
+    return max(16, int(short * limit / long / 16) * 16)
+
+
+class EnlargeSize(io.ComfyNode):
+    @classmethod
+    def define_schema(cls):
+        return io.Schema(
+            node_id="MalaombraEnlargeSize", display_name="How Much to Enlarge", category=STEPS,
+            description="Multiplies the size of a picture, up to 2K or 4K on the long side.",
+            inputs=[
+                io.Image.Input("image"),
+                io.Combo.Input("upscale", options=list(FACTORS), default="× 2", tooltip="How many times larger each side becomes"),
+                io.Combo.Input("up_to", options=list(LIMITS), default="2K (2048 px)", tooltip="The long side never goes over this")],
+            outputs=[io.Int.Output(display_name="short_side")])
+
+    @classmethod
+    def execute(cls, image, upscale, up_to) -> io.NodeOutput:
+        side = enlarged_side(image.shape[2], image.shape[1], FACTORS[upscale], LIMITS[up_to])
+        if not side:
+            raise ValueError(f"The picture is already {up_to.split()[0]}: there is nothing to enlarge")
+        return io.NodeOutput(side)
+
+
 class ResizePicture(io.ComfyNode):
     @classmethod
     def define_schema(cls):
@@ -388,7 +425,7 @@ class LoadSeedvr(io.ComfyNode):
         return io.NodeOutput(run_node("SeedVR2LoadDiTModel", model=file, device="cuda:0", offload_device="cpu")[0])
 
 
-METHODS = {"SeedVR (real detail)": "seedvr", "Krea 2 (invents detail)": "krea", "RTX (instant)": "rtx"}
+METHODS = {"faithful (real detail)": "seedvr", "creative (invents detail)": "krea", "instant (nothing redrawn)": "rtx"}
 
 
 class ChooseMethod(io.ComfyNode):
@@ -414,7 +451,7 @@ class ChooseMethod(io.ComfyNode):
         return io.NodeOutput(image)
 
 
-FLOWS = ["generate", "edit", "join", "upscale", "background"]
+MADE = {"generate": "Generated", "edit": "Edited", "join": "Joined", "upscale": "Enlarged", "background": "No background"}
 
 
 class ImageStudio(io.ComfyNode):
@@ -454,22 +491,21 @@ class StudioResult(io.ComfyNode):
             description="Puts the result of a flow in the right carousel of the Image Studio.",
             inputs=[
                 io.Image.Input("image"),
-                io.Combo.Input("flow", options=FLOWS, default="generate", tooltip="The button of the Image Studio that starts this flow"),
+                io.Combo.Input("flow", options=list(MADE), default="generate", tooltip="The button of the Image Studio that starts this flow"),
                 io.String.Input("request", default="", advanced=True, tooltip="What the button asked for")],
             outputs=[])
 
     @classmethod
     def execute(cls, image, flow, request="") -> io.NodeOutput:
         image = image[:1, ..., :3].clamp(0, 1)
-        path = takes.folder() / f"picture-{takes.fingerprint(image.mul(255).round())}.png"
-        if not path.exists():
-            takes.save_frame(path, image[0])
+        path = shelf.draft(image, MADE[flow])
         about = json.loads(request or "{}").get("about") or {}
         return io.NodeOutput(ui={"malaombra_picture": [{
-            **about, "flow": flow, "width": image.shape[2], "height": image.shape[1], "file": takes.preview(path)}]})
+            **about, "flow": flow, "width": image.shape[2], "height": image.shape[1],
+            "file": {"filename": path.name, "type": "studio"}, "kept": path.parent.name != shelf.DRAFTS}]})
 
 
 NODE_CLASS_MAPPINGS = {node.define_schema().node_id: node for node in (
     ImageStudio, StudioResult, LoadModel, LoadText, LoadVae, LoadTools, QwenTurboFile, ApplyLoras, EditInstructions, PictureSize,
-    SplitPictures, ReferenceBoard, PlainBackground, ResizePicture, RtxEnlarge, LoadSeedvr, FreeMemory, ChooseMethod, FaceCloseUp)}
+    SplitPictures, ReferenceBoard, PlainBackground, EnlargeSize, ResizePicture, RtxEnlarge, LoadSeedvr, FreeMemory, ChooseMethod, FaceCloseUp)}
 NODE_DISPLAY_NAME_MAPPINGS = {name: node.define_schema().display_name for name, node in NODE_CLASS_MAPPINGS.items()}

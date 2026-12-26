@@ -28,6 +28,7 @@ cast = importlib.import_module("malaombra_pack.malaombra.cast")
 h3 = importlib.import_module("malaombra_pack.malaombra.h3")
 pictures = importlib.import_module("malaombra_pack.malaombra.pictures")
 library = importlib.import_module("malaombra_pack.malaombra.library")
+shelf = importlib.import_module("malaombra_pack.malaombra.shelf")
 routes = importlib.import_module("malaombra_pack.malaombra.routes")
 takes = importlib.import_module("malaombra_pack.malaombra.takes")
 
@@ -280,13 +281,33 @@ class Nodes(unittest.TestCase):
     def test_picture_sizes(self):
         images = load_nodes("images")
         self.assertEqual(images.picture_size(images.CUSTOM, "", 1000, 777), (992, 768))
-        width, height = images.picture_size(images.AUTO, "normal (1 MP)", 0, 0, (600, 900))
-        self.assertAlmostEqual(width / height, 2 / 3, delta=0.04)
+        self.assertEqual(images.picture_size(images.AUTO, "1536 px", 0, 0, (600, 900)), (1024, 1536))
+        self.assertEqual([images.picture_size("16:9 landscape", size, 0, 0) for size in images.SIZES],
+                         [(1024, 576), (1280, 720), (1536, 864), (1920, 1088), (2048, 1152)])
+        for shape, (a, b) in pictures.SHAPES.items():
+            width, height = images.picture_size(shape, "1280 px", 0, 0)
+            self.assertTrue(max(width, height) == 1280 and width % 16 == height % 16 == 0 and abs(width / height / (a / b) - 1) < 0.02, shape)
+
+    def test_enlarging_multiplies_and_stops_at_the_limit(self):
+        images = load_nodes("images")
+        self.assertEqual(images.enlarged_side(1024, 576, 2, 2048), 1152)
+        self.assertEqual(images.enlarged_side(1280, 720, 4, 2048), 1152)
+        self.assertEqual(images.enlarged_side(1280, 720, 2, 4096), 1440)
+        self.assertEqual(images.enlarged_side(512, 512, 8, 4096), 4096)
+        self.assertEqual(images.enlarged_side(1152, 2048, 2, 2048), 0)
+        for width, height, factor in ((1000, 667, 4), (750, 1000, 8), (1333, 999, 2)):
+            for limit in images.LIMITS.values():
+                side = images.enlarged_side(width, height, factor, limit)
+                self.assertLessEqual(max(images.enlarged_size(torch.zeros(1, height, width, 3), side)), limit)
+        node = lambda width, height: images.EnlargeSize.execute(torch.zeros(1, height, width, 3), "× 2", "2K (2048 px)").result
+        self.assertEqual(node(1024, 576), (1152,))
+        with self.assertRaisesRegex(ValueError, "already 2K"):
+            node(2048, 1152)
 
     def test_the_steps_of_the_flows(self):
         images = load_nodes("images")
         tall = torch.zeros(1, 600, 400, 3)
-        size = lambda **given: tuple(images.PictureSize.execute(images.AUTO, "normal (1 MP)", 0, 0, **given).result)
+        size = lambda **given: tuple(images.PictureSize.execute(images.AUTO, "1280 px", 0, 0, **given).result)
         self.assertGreater(*size(pictures=[tall], task="character sheet"))
         self.assertLess(*size(pictures=[tall], task="free edit"))
         self.assertEqual(images.SplitPictures.execute([1, 2]).result, (1, 2, None, None, None, None))
@@ -337,6 +358,100 @@ class Nodes(unittest.TestCase):
             blocked("join", 1)
 
 
+class Shelf(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.addCleanup(folder_paths.set_input_directory, folder_paths.get_input_directory())
+        self.addCleanup(setattr, folder_paths, "base_path", folder_paths.base_path)
+        self.base = Path(self.temp.name)
+        folder_paths.base_path = str(self.base / "ComfyUI")
+        folder_paths.set_input_directory(str(self.base / "ComfyUI/input"))
+        (self.base / "ComfyUI/input").mkdir(parents=True)
+
+    def file(self, colour, kind="PNG"):
+        import io
+        from PIL import Image
+
+        data = io.BytesIO()
+        Image.new("RGB", (12, 8), colour).save(data, kind)
+        return data.getvalue()
+
+    def names(self):
+        return sorted(path.relative_to(shelf.root()).as_posix() for path in shelf.files())
+
+    def test_the_folder_is_next_to_a_portable_comfyui(self):
+        self.assertEqual(shelf.root(), self.base / "ComfyUI/Image Studio")
+        (self.base / "python_embeded").mkdir()
+        self.assertEqual(shelf.root(), self.base / "Image Studio")
+
+    def test_the_same_picture_is_stored_once(self):
+        red = self.file((255, 0, 0))
+        first = shelf.add(red, "My photo: 1")
+        self.assertEqual(shelf.add(red, "another name"), first)
+        self.assertNotEqual(shelf.add(self.file((0, 255, 0)), "My photo: 1"), first)
+        self.assertEqual(self.names(), ["Input/My photo 1 (2).png", "Input/My photo 1.png"])
+        with self.assertRaisesRegex(ValueError, "not a picture"):
+            shelf.add(b"text", "notes")
+
+    def test_saving_moves_the_result_and_its_name_stays_valid(self):
+        image = torch.full((1, 8, 12, 3), 0.5)
+        made = shelf.draft(image, "Edited")
+        self.assertEqual(shelf.draft(image.clone(), "Enlarged"), made)
+        kept = shelf.keep(made.name)
+        self.assertEqual((shelf.find(made.name), shelf.keep(made.name), len(self.names())), (kept, kept, 1))
+        self.assertEqual(kept.parent.name, "Output")
+        self.assertEqual(library.shown_picture({"filename": made.name}).shape, (1, 8, 12, 3))
+        self.assertEqual(library.kept_picture(f"Image Studio/{made.name}", "slot 1").shape, (1, 8, 12, 3))
+        self.assertEqual(shelf.draft(image, "Edited"), kept)
+
+    def test_a_start_empties_the_drafts_and_takes_the_old_pictures(self):
+        made = shelf.draft(torch.zeros(1, 8, 12, 3), "Edited")
+        saved = shelf.keep(shelf.draft(torch.ones(1, 8, 12, 3), "Edited").name)
+        (made.parent / "mine.png").write_bytes(self.file((1, 2, 3)))
+        shelf.old_folder().mkdir()
+        (shelf.old_folder() / "old.png").write_bytes(self.file((9, 9, 9)))
+        shelf.tidy()
+        self.assertEqual(self.names(), ["Drafts/mine.png", "Input/old.png", f"Output/{saved.name}"])
+        self.assertFalse(shelf.old_folder().exists())
+        self.assertTrue(library.kept_file("malaombra/old.png", "slot 1").is_file())
+
+    def test_only_pictures_of_the_studio_are_found(self):
+        (self.base / "ComfyUI/secret.png").write_bytes(b"x")
+        for name in ("../secret.png", "..\\secret.png", "C:\\x.png", "notes.txt", "", None, 'a".png'):
+            with self.assertRaises(ValueError):
+                shelf.find(name)
+        with self.assertRaises(FileNotFoundError):
+            shelf.find("gone.png")
+
+    def test_the_folder_opens_on_the_picture(self):
+        opened = []
+        self.addCleanup(setattr, shelf.subprocess, "Popen", shelf.subprocess.Popen)
+        shelf.subprocess.Popen = opened.append
+        path = shelf.add(self.file((5, 5, 5)), "a b")
+        shelf.show(path.name)
+        shelf.show()
+        self.assertTrue(str(path) in str(opened[0]).replace("\\\\", "\\") and len(opened) == 2, opened)
+        if sys.platform == "win32":
+            self.assertEqual(opened, [f'explorer /select,"{path}"', f'explorer "{shelf.root()}"'])
+
+    def test_paste_takes_a_picture_or_copied_files(self):
+        from PIL import Image
+
+        self.addCleanup(setattr, shelf, "copied", shelf.copied)
+        shelf.copied = lambda: Image.new("RGB", (4, 4), (7, 7, 7))
+        self.assertEqual(shelf.paste(), shelf.paste())
+        outside = self.base / "holiday.jpg"
+        outside.write_bytes(self.file((8, 8, 8), "JPEG"))
+        shelf.copied = lambda: [outside]
+        self.assertEqual(shelf.paste()[0].name, "holiday.jpg")
+        self.assertEqual(self.names(), ["Input/Pasted.png", "Input/holiday.jpg"])
+        shelf.copied = lambda: None
+        with self.assertRaisesRegex(ValueError, "No picture"):
+            shelf.paste()
+        self.assertEqual(set(shelf.clipboard()), {"number", "picture"})
+
+
 class Loras(unittest.TestCase):
     def test_list_keeps_order_and_skips_what_is_off(self):
         module = load_nodes("studio")
@@ -364,7 +479,7 @@ class Library(unittest.TestCase):
         photo.save(Path(self.temp.name) / "photo.jpg", exif=turned)
         self.assertEqual(library.kept_picture("photo.jpg", "slot 1").shape, (1, 60, 40, 3))
         Image.new("RGBA", (8, 8), (0, 0, 0, 0)).save(Path(self.temp.name) / "clear.png")
-        self.assertAlmostEqual(float(library.shown_picture({"filename": "clear.png", "type": "input"}).mean()), 216 / 255, delta=0.01)
+        self.assertAlmostEqual(float(library.kept_picture("clear.png", "slot 1").mean()), 216 / 255, delta=0.01)
 
     def test_the_look_comes_from_the_director(self):
         data = library.read(json.dumps({"shape": "1:1 square", "title": "T", "final_steps": 6}))
@@ -377,7 +492,7 @@ class Library(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "not a file of ComfyUI's input folder"):
                 library.kept_file(name, "slot 1")
         with self.assertRaisesRegex(ValueError, "slot 1 is no longer"):
-            library.kept_file("malaombra/gone.png", "slot 1")
+            library.kept_file("gone.png", "slot 1")
         for text in ("", "{", "[]", "{}"):
             with self.assertRaisesRegex(ValueError, "add a Director"):
                 library.read(text)

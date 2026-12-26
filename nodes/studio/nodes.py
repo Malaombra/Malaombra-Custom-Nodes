@@ -20,23 +20,23 @@ CATEGORY = "Malaombra/Studio"
 
 # field, folder, words that pick the default, label, tooltip
 MAIN = [
-    ("krea_model", "diffusion_models", "krea2_turbo fp8", "Krea 2", "Pictures from text"),
-    ("qwen_model", "diffusion_models", "qwen_image_2.1 int8", "Qwen 2.1", "Pictures from other pictures"),
-    ("h3_reference_model", "diffusion_models", "h3 ref2va", "MiniMax H3, references", "Video from reference pictures, and character swap"),
-    ("h3_frames_model", "diffusion_models", "h3 fl2va", "MiniMax H3, frames", "Video from the first and the last frame")]
+    ("krea_model", "diffusion_models", "krea2_turbo fp8", "Generate", "Pictures from text. The flow is made for a Krea 2 model"),
+    ("qwen_model", "diffusion_models", "qwen_image_2.1 int8", "Edit", "Pictures from other pictures. The flow is made for a Qwen Image 2.1 model"),
+    ("h3_reference_model", "diffusion_models", "h3 ref2va", "Video from references", "Video from reference pictures, and character swap"),
+    ("h3_frames_model", "diffusion_models", "h3 fl2va", "Video from frames", "Video from the first and the last frame")]
 TEXT = [
-    ("krea_text", "text_encoders", "qwen3vl_4b fp8", "Krea 2", "Reads the prompts of Krea 2"),
-    ("qwen_text", "text_encoders", "qwen3vl_8b", "Qwen 2.1", "Reads the prompts and pictures of Qwen Image"),
-    ("h3_text", "text_encoders", "minimax_h3 nvfp4", "MiniMax H3", "Reads the prompts and pictures of the video")]
+    ("krea_text", "text_encoders", "qwen3vl_4b fp8", "Generate", "Reads the prompts of GENERATE: the text encoder of its main model"),
+    ("qwen_text", "text_encoders", "qwen3vl_8b", "Edit", "Reads the prompts and pictures of EDIT: the text encoder of its main model"),
+    ("h3_text", "text_encoders", "minimax_h3 nvfp4", "Video", "Reads the prompts and pictures of the video")]
 VAES = [
-    ("krea_vae", "vae", "qwen_image_vae", "Krea 2", "Turns the work of Krea 2 into a picture"),
-    ("qwen_vae", "vae", "qwen_image_2.1_vae", "Qwen 2.1", "Turns the work of Qwen Image into a picture"),
-    ("h3_video_vae", "vae", "h3_video_vae", "MiniMax H3, video", "Turns the work of MiniMax into frames"),
-    ("h3_audio_vae", "vae", "h3_audio_vae", "MiniMax H3, audio", "Turns the work of MiniMax into sound")]
+    ("krea_vae", "vae", "qwen_image_vae", "Generate", "Turns the work of GENERATE into a picture"),
+    ("qwen_vae", "vae", "qwen_image_2.1_vae", "Edit", "Turns the work of EDIT into a picture"),
+    ("h3_video_vae", "vae", "h3_video_vae", "Video, frames", "Turns the work of the video model into frames"),
+    ("h3_audio_vae", "vae", "h3_audio_vae", "Video, sound", "Turns the work of the video model into sound")]
 TOOLS = [
-    ("qwen_turbo", "loras", "qwen-image-2.1 turbo 6step", "Turbo of Qwen 2.1", "LoRA of the turbo switch of the edits"),
-    ("h3_reference_turbo", "loras", "h3_ref2v_turbo_8step", "Turbo of MiniMax, references", "LoRA of the test takes made from references"),
-    ("h3_frames_turbo", "loras", "h3_fl2v_turbo_8step", "Turbo of MiniMax, frames", "LoRA of the test takes made from frames"),
+    ("qwen_turbo", "loras", "qwen-image-2.1 turbo 6step", "Turbo of the edits", "LoRA of the turbo switch of the edits"),
+    ("h3_reference_turbo", "loras", "h3_ref2v_turbo_8step", "Turbo of the video, references", "LoRA of the test takes made from references"),
+    ("h3_frames_turbo", "loras", "h3_fl2v_turbo_8step", "Turbo of the video, frames", "LoRA of the test takes made from frames"),
     ("h3_latent_upscaler", "latent_upscale_models", "h3_latent_upscaler", "Upscaler of the final shots", "Enlarges the test take before the final shot"),
     ("background_removal", "background_removal", "birefnet", "Background removal", "Cuts people out of their background")]
 

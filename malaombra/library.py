@@ -1,15 +1,22 @@
-"""Pictures by file: those kept in ComfyUI's input folder and the previews of the studio."""
+"""Pictures by file: those of the Image Studio and those of ComfyUI's input folder."""
 from __future__ import annotations
 
 import json
 from pathlib import Path
 
-from . import takes
+from . import shelf
 
 
 def kept_file(name, owner: str) -> Path:
-    """A file kept for the workflow. Only names inside the input folder are read."""
+    """A file named by the workflow: "Image Studio/name", or a path inside ComfyUI's input folder."""
     import folder_paths
+
+    place, _, picture = name.partition("/") if isinstance(name, str) else ("", "", "")
+    if place in (shelf.NAME, shelf.OLD):
+        try:
+            return shelf.find(picture)
+        except FileNotFoundError:
+            raise ValueError(f"The picture of {owner} is no longer in the Image Studio folder: choose it again") from None
 
     root = Path(folder_paths.get_input_directory()).resolve()
     path = (root / str(name)).resolve()
@@ -40,15 +47,8 @@ def kept_picture(name, owner: str):
 
 
 def shown_picture(file: dict):
-    """A picture of a carousel: a preview of the studio, or a file of the input folder."""
-    import folder_paths
-
-    from .routes import preview_file
-
-    if file.get("type") == "temp":
-        return open_picture(preview_file(Path(folder_paths.get_temp_directory()), file.get("filename")))
-    folder = str(file.get("subfolder") or "").strip("/")
-    return kept_picture("/".join(part for part in (folder, str(file.get("filename"))) if part), "this carousel")
+    """A picture of a carousel."""
+    return kept_picture(f"{shelf.NAME}/{file.get('filename')}", "this carousel")
 
 
 def read(text: str) -> dict:

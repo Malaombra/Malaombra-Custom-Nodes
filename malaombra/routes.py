@@ -1,14 +1,16 @@
-"""The Save and Lock buttons: they copy one preview out of the temporary folder."""
+"""What the buttons ask the server: save a video, and keep, show, load and paste the pictures of the Image Studio."""
 from __future__ import annotations
 
 import asyncio
+import logging
 from pathlib import Path
 import re
 import shutil
 
+from . import shelf
 from .takes import FOLDER
 
-SAVED, KEPT = "MiniMax Studio", "malaombra"
+SAVED = "MiniMax Studio"
 
 
 def preview_file(root: Path, name) -> Path:
@@ -29,32 +31,79 @@ def free_name(folder: Path, title: str, suffix: str) -> Path:
     return path
 
 
+def about(path: Path) -> dict:
+    return {"filename": path.name, "type": "studio", "folder": path.parent.name}
+
+
 def register():
     from aiohttp import web
     import folder_paths
     from server import PromptServer
 
     routes = PromptServer.instance.routes
+    try:
+        shelf.tidy()
+    except OSError as error:
+        logging.warning("Image Studio: the folder could not be tidied: %s", error)
 
-    async def copy(request, folder: Path, name_of):
+    async def answer(work, *values):
         try:
-            data = await request.json()
-            source = preview_file(Path(folder_paths.get_temp_directory()), data.get("filename"))
-            folder.mkdir(parents=True, exist_ok=True)
-            target = name_of(data, source)
-            await asyncio.to_thread(shutil.copyfile, source, target)
-        except (ValueError, FileNotFoundError) as error:
+            return web.json_response(await asyncio.to_thread(work, *values))
+        except FileNotFoundError as error:
+            return web.json_response({"error": str(error)}, status=404)
+        except ValueError as error:
             return web.json_response({"error": str(error)}, status=400)
         except OSError:
-            return web.json_response({"error": "The file could not be written"}, status=500)
-        return web.json_response({"filename": target.name, "subfolder": folder.name})
+            return web.json_response({"error": "The file could not be read or written"}, status=500)
+
+    def here(request):
+        """The clipboard and the folders are those of this PC, so only this PC may ask for them."""
+        if request.remote not in ("127.0.0.1", "::1"):
+            raise web.HTTPForbidden()
 
     @routes.post("/malaombra/studio/save")
     async def save(request):
-        folder = Path(folder_paths.get_output_directory()) / SAVED
-        return await copy(request, folder, lambda data, source: free_name(folder, str(data.get("title") or ""), source.suffix))
+        data = await request.json()
+
+        def work():
+            source = preview_file(Path(folder_paths.get_temp_directory()), data.get("filename"))
+            folder = Path(folder_paths.get_output_directory()) / SAVED
+            folder.mkdir(parents=True, exist_ok=True)
+            target = free_name(folder, str(data.get("title") or ""), source.suffix)
+            shutil.copyfile(source, target)
+            return {"filename": target.name, "subfolder": folder.name}
+
+        return await answer(work)
+
+    @routes.get("/malaombra/studio/picture")
+    async def picture(request):
+        try:
+            return web.FileResponse(shelf.find(request.query.get("filename")))
+        except (ValueError, FileNotFoundError):
+            return web.json_response({"gone": True}, status=404)
+
+    @routes.post("/malaombra/studio/load")
+    async def load(request):
+        data = await request.read()
+        return await answer(lambda: about(shelf.add(data, Path(request.query.get("title") or "").stem)))
 
     @routes.post("/malaombra/studio/keep")
     async def keep(request):
-        folder = Path(folder_paths.get_input_directory()) / KEPT
-        return await copy(request, folder, lambda data, source: folder / source.name)
+        data = await request.json()
+        return await answer(lambda: about(shelf.keep(data.get("filename"))))
+
+    @routes.post("/malaombra/studio/open")
+    async def show(request):
+        here(request)
+        data = await request.json()
+        return await answer(lambda: shelf.show(data.get("filename")) or {})
+
+    @routes.get("/malaombra/studio/clipboard")
+    async def clipboard(request):
+        here(request)
+        return await answer(shelf.clipboard)
+
+    @routes.post("/malaombra/studio/paste")
+    async def paste(request):
+        here(request)
+        return await answer(lambda: {"pictures": [about(path) for path in shelf.paste()]})
