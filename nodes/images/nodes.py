@@ -483,6 +483,40 @@ class ImageStudio(io.ComfyNode):
                              ready("upscale", lambda: pictures[0]), ready("background", lambda: pictures[0]))
 
 
+class StudioInput(io.ComfyNode):
+    """The beginning of a flow. The pictures of the Image Studio pass through it, so they are seen before they go in."""
+
+    @classmethod
+    def define_schema(cls):
+        return io.Schema(
+            node_id="MalaombraStudioInput", display_name="Input of a Flow", category=CATEGORY,
+            description="Shows the pictures that go into a flow and starts it. The pictures pass through unchanged.",
+            inputs=[
+                io.AnyType.Input("pictures", tooltip="From the Image Studio: several pictures for edit and join, one for the others"),
+                io.Combo.Input("flow", options=[flow for flow in MADE if flow != "generate"], default="edit", tooltip="The flow that this node starts")],
+            outputs=[io.AnyType.Output(display_name="pictures")])
+
+    @classmethod
+    def execute(cls, pictures, flow) -> io.NodeOutput:
+        return io.NodeOutput(pictures)
+
+
+class StudioStart(io.ComfyNode):
+    """The beginning of the flow that needs no picture: only its button."""
+
+    @classmethod
+    def define_schema(cls):
+        return io.Schema(
+            node_id="MalaombraStudioStart", display_name="Start of a Flow", category=CATEGORY,
+            description="Starts the flow that makes a picture from text. No picture goes in, so it has no wires.",
+            inputs=[io.Combo.Input("flow", options=["generate"], default="generate", tooltip="The flow that this node starts")],
+            outputs=[])
+
+    @classmethod
+    def execute(cls, flow) -> io.NodeOutput:
+        return io.NodeOutput()
+
+
 class StudioResult(io.ComfyNode):
     """The end of a flow. It gives the picture back to the Image Studio without a wire: ComfyUI does not run loops."""
 
@@ -509,6 +543,6 @@ class StudioResult(io.ComfyNode):
 
 
 NODE_CLASS_MAPPINGS = {node.define_schema().node_id: node for node in (
-    ImageStudio, StudioResult, LoadModel, LoadText, LoadVae, LoadTools, QwenTurboFile, ApplyLoras, EditInstructions, PictureSize,
+    ImageStudio, StudioInput, StudioStart, StudioResult, LoadModel, LoadText, LoadVae, LoadTools, QwenTurboFile, ApplyLoras, EditInstructions, PictureSize,
     SplitPictures, ReferenceBoard, PlainBackground, EnlargeSize, ResizePicture, RtxEnlarge, LoadSeedvr, FreeMemory, ChooseMethod, FaceCloseUp)}
 NODE_DISPLAY_NAME_MAPPINGS = {name: node.define_schema().display_name for name, node in NODE_CLASS_MAPPINGS.items()}

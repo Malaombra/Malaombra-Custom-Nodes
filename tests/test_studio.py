@@ -325,6 +325,13 @@ class Nodes(unittest.TestCase):
             edit("none", " ")
         self.assertEqual(images.enlarged_size(tall, 1024), [1024, 1536])
 
+    def test_the_pictures_pass_through_the_input_of_a_flow(self):
+        images = load_nodes("images")
+        given = [torch.zeros(1, 8, 8, 3)]
+        self.assertIs(images.StudioInput.execute(given, "edit").result[0], given)
+        flows = lambda node: next(item for item in node.define_schema().inputs if item.id == "flow").options
+        self.assertEqual(flows(images.StudioStart) + flows(images.StudioInput), flows(images.StudioResult))
+
     def test_only_the_chosen_way_to_enlarge_runs(self):
         images = load_nodes("images")
         chosen = next(name for name, branch in images.METHODS.items() if branch == "krea")

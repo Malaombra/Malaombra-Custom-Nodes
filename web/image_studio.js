@@ -3,7 +3,7 @@ import { api } from "../../scripts/api.js";
 import { ask, el, find, govern, groupOf, overCanvas, panel, setValue, stepTitle, value, viewUrl, visit, widget } from "./common.js";
 import { folder, pictureGrid, readFolder, smallUrl } from "./image_folder.js";
 
-const STUDIO = "MalaombraImageStudio", RESULT = "MalaombraStudioResult", SLOTS = "MalaombraSceneReferences";
+const STUDIO = "MalaombraImageStudio", INPUT = "MalaombraStudioInput", START = "MalaombraStudioStart", RESULT = "MalaombraStudioResult", SLOTS = "MalaombraSceneReferences";
 const FLOWS = { generate: "Generate", edit: "Edit", join: "Join", upscale: "Enlarge", background: "Background" };
 /** What a result says about where it comes from. */
 const MADE = { generate: "Generated", edit: "Edited", join: "Joined", upscale: "Enlarged", background: "Background removed" };
@@ -518,7 +518,7 @@ function setupStudio(node) {
         title: "Hides the pictures behind a blur, only on this screen: the files do not change", on: { click: attempt(() => blur(!blurred())) } }),
       el("small", { textContent: "Click: opens the flow · Ctrl + click: starts it" }));
     for (const side of SIDES) paintSide(side);
-    for (const other of app.graph?._nodes || []) if (other.type === RESULT) other.studioRefresh?.();
+    for (const other of app.graph?._nodes || []) if ([INPUT, START].includes(other.type)) other.studioRefresh?.();
     node.studioOffer();
     painted = signature();
   }
@@ -574,34 +574,46 @@ function setupSlots(node) {
 
 // -- the end of a flow ----------------------------------------------------------------
 
-/** The card of a flow: what goes in, the button that starts it, and how it is going. */
-function setupResult(node) {
-  const fresh = el("input", { type: "checkbox", on: { change: () => { (node.properties ||= {}).malaombraFreshSeed = fresh.checked; } } });
+/** The pictures for a flow, what to say about them, and what stops it. */
+function going(flow) {
+  const all = chosen(), many = all.length;
+  if (flow === "generate") return { items: [], text: "Only your text goes in" };
+  if (!many) return { items: [], text: "Load a picture in the Image Studio", stop: true };
+  if (flow === "join") return { items: all, text: many < 2 ? "Select at least two pictures" : `${many} pictures, in this order`, stop: many < 2 };
+  if (flow === "edit" && many > 6) return { items: all, text: `6 pictures at most: ${many} are selected`, stop: true };
+  if (many === 1 || flow !== "edit") return { items: all.slice(0, 1), text: `${all[0].id} · ${all[0].width}×${all[0].height}${many > 1 ? ` · only the first of ${many}` : ""}` };
+  return { items: all, text: `${many} pictures: <image1> to <image${many}>` };
+}
+/** The size that a flow will make, in words. */
+function outcome(flow, item) {
+  if (flow === "upscale") {
+    const maker = owner(flow, "up_to"), size = item && maker && enlarged(item, maker);
+    return !item ? "" : size ? `it becomes ${size.join("×")}` : "nothing to enlarge";
+  }
+  const maker = ["generate", "edit"].includes(flow) && owner(flow, "size"), size = maker && pixels(maker);
+  return !maker ? "" : size ? `${size.join(" × ")} px` : "shape chosen by itself";
+}
+
+/** The left end of a flow: what goes in, and the button that starts it. */
+function setupInput(node) {
+  const flowOf = () => value(node, "flow");
+  const fresh = el("input", { type: "checkbox", on: { change: () => { const end = resultOf(flowOf()); if (end) (end.properties ||= {}).malaombraFreshSeed = fresh.checked; } } });
   const make = el("button", { type: "button", className: "main", on: { click: async () => {
-    const flow = value(node, "flow");
-    try { await start(flow, flow === "generate" ? [] : going(flow).items); }
+    const flow = flowOf();
+    try { await start(flow, going(flow).items); }
     catch (error) { report(flow, `Error: ${error.message || error}`, "bad"); }
     find(STUDIO)?.studioPaint();
   } } });
-  const back = el("button", { type: "button", textContent: "↩ Image Studio", title: "Goes back to the carousels", on: { click: () => { const studio = find(STUDIO); if (studio) visit(studio, false); } } });
   const feed = el("div", { className: "mlb-feed" }), caption = el("span", { className: "mlb-about" }), result = el("span", { className: "mlb-about" });
-  const seeds = el("label", {}, fresh, " new seed every time"), status = el("div", { className: "mlb-state" });
-  node.studioSay = (text, kind = "") => { status.textContent = status.title = text; status.className = `mlb-state ${kind}`; };
-  panel(node, 210, el("div", { className: "mlb mlb-card" }, feed, caption, make, result, seeds, status, back));
+  const seeds = el("label", {}, fresh, " new seed every time");
+  panel(node, node.type === START ? 90 : 170, el("div", { className: "mlb mlb-card" }, feed, caption, make, result, seeds));
 
-  /** The pictures for this flow, and what stops it. */
-  function going(flow) {
-    const all = chosen(), many = all.length;
-    if (flow === "generate") return { items: [], text: "Only your text goes in" };
-    if (!many) return { items: [], text: "Load a picture in the Image Studio", stop: true };
-    if (flow === "join") return { items: all, text: many < 2 ? "Select at least two pictures" : `${many} pictures, in this order`, stop: many < 2 };
-    if (flow === "edit" && many > 6) return { items: all, text: `6 pictures at most: ${many} are selected`, stop: true };
-    if (many === 1 || flow !== "edit") return { items: all.slice(0, 1), text: `${all[0].id} · ${all[0].width}×${all[0].height}${many > 1 ? ` · only the first of ${many}` : ""}` };
-    return { items: all, text: `${many} pictures: <image1> to <image${many}>` };
-  }
   let drawn = null;
   node.studioRefresh = () => {
-    const flow = value(node, "flow"), { items, text, stop } = going(flow), key = JSON.stringify([flow, items.map((item) => [item.id, item.version])]);
+    const flow = flowOf(), end = resultOf(flow), { items, text, stop } = going(flow), key = JSON.stringify([flow, items.map((item) => [item.id, item.version])]);
+    // the pins have the type of the flow, so a wrong wire is refused
+    const type = ["edit", "join"].includes(flow) ? "MALAOMBRA_PICTURES" : "IMAGE";
+    for (const pin of [node.inputs?.find((input) => input.name === "pictures"), node.outputs?.[0]]) if (pin && pin.type !== type) pin.type = type;
     if (key !== drawn) {
       drawn = key;
       feed.replaceChildren(...items.map((item, index) => el("div", { className: "mlb-goes", title: `${item.id}\nClick: shows it in the Image Studio`, on: { click: () => { const studio = find(STUDIO); show(studio, item.id); visit(studio, false); } } },
@@ -611,26 +623,30 @@ function setupResult(node) {
     caption.textContent = caption.title = text;
     caption.classList.toggle("bad", Boolean(stop));
     make.textContent = FLOWS[flow];
-    make.disabled = Boolean(stop);
+    make.disabled = Boolean(stop || !end);
     seeds.hidden = !["generate", "edit"].includes(flow);
-    fresh.checked = freshSeed(node);
-    const maker = RULES[flow] && owner(flow, flow === "upscale" ? "up_to" : "turbo");
-    if (maker) govern(maker, RULES[flow]);
-    if (flow === "edit" && maker) fillPrompt(maker);
-    result.hidden = !["generate", "edit", "upscale"].includes(flow);
-    if (result.hidden) return;
-    if (flow === "upscale") {
-      const size = items[0] && maker && enlarged(items[0], maker);
-      result.textContent = !items[0] ? "" : size ? `it becomes ${size.join("×")}` : "nothing to enlarge";
-      return;
-    }
-    const size = owner(flow, "size") && pixels(owner(flow, "size"));
-    result.textContent = size ? `${size.join(" × ")} px` : "shape chosen by itself";
+    fresh.checked = !end || freshSeed(end);
+    result.textContent = outcome(flow, items[0]);
+    result.hidden = !result.textContent;
   };
   node.studioRefresh();
 }
 
-const SETUPS = { [STUDIO]: setupStudio, [SLOTS]: setupSlots, [RESULT]: setupResult };
+/** The right end of a flow: how it is going. The picture itself appears in the Image Studio. */
+function setupResult(node) {
+  const status = el("div", { className: "mlb-state" });
+  const back = el("button", { type: "button", textContent: "↩ Image Studio", title: "Goes back to the carousels", on: { click: () => { const studio = find(STUDIO); if (studio) visit(studio, false); } } });
+  node.studioSay = (text, kind = "") => { status.textContent = status.title = text; status.className = `mlb-state ${kind}`; };
+  panel(node, 100, el("div", { className: "mlb mlb-card" }, status, back));
+  node.studioRefresh = () => {
+    const flow = value(node, "flow"), maker = RULES[flow] && owner(flow, flow === "upscale" ? "up_to" : "turbo");
+    if (maker) govern(maker, RULES[flow]);
+    if (flow === "edit" && maker) fillPrompt(maker);
+  };
+  node.studioRefresh();
+}
+
+const SETUPS = { [STUDIO]: setupStudio, [SLOTS]: setupSlots, [INPUT]: setupInput, [START]: setupInput, [RESULT]: setupResult };
 
 app.registerExtension({
   name: "malaombra.images",
