@@ -2,9 +2,10 @@ import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
 import { ask, el, find, govern, groupOf, overCanvas, panel, setValue, stepTitle, value, viewUrl, visit, widget } from "./common.js";
 import { folder, pictureGrid, readFolder, smallUrl } from "./image_folder.js";
+import { centres, setupSheet } from "./join_sheet.js";
 import { editor } from "./models.js";
 
-const STUDIO = "MalaombraImageStudio", INPUT = "MalaombraStudioInput", START = "MalaombraStudioStart", RESULT = "MalaombraStudioResult", SLOTS = "MalaombraSceneReferences";
+const JOINER = "MalaombraReferenceBoard", STUDIO = "MalaombraImageStudio", INPUT = "MalaombraStudioInput", START = "MalaombraStudioStart", RESULT = "MalaombraStudioResult", SLOTS = "MalaombraSceneReferences";
 const FLOWS = { generate: "Generate", edit: "Edit", join: "Join", upscale: "Enlarge", background: "Background" };
 /** What a result says about where it comes from. */
 const MADE = { generate: "Generated", edit: "Edited", join: "Joined", upscale: "Enlarged", background: "Background removed" };
@@ -167,7 +168,8 @@ function start(flow, items = []) {
     if (["edit", "upscale", "background"].includes(flow)) about.before = items[0].file.filename;
     if (flow === "join") {
       about.parts = items.reduce((sum, item) => sum + (item.parts || 1), 0);
-      about.layout = value(owner("join", "layout"), "layout");
+      const joiner = owner("join", "layout"), layout = value(joiner, "layout");
+      about.layout = layout === "custom" && about.parts === items.length ? centres(joiner, items) : layout;
     } else if (flow !== "generate" && items.length === 1 && items[0].parts) Object.assign(about, { parts: items[0].parts, layout: items[0].layout });
     const request = JSON.stringify({ flow, pictures: items.map((item) => item.file), about, draft: Boolean(studio && readBench(studio).draft) });
     if (studio) widget(studio, "request").value = request;
@@ -455,6 +457,9 @@ function setupStudio(node) {
     if (centre || order >= 0) fit.append(el("button", { type: "button", className: `mlb-pick${order >= 0 ? " on" : ""}`, title: "Click: select, in order",
       textContent: order >= 0 ? order + 1 : "", on: { click: (event) => { event.stopPropagation(); pick([item.id]); } } }));
     if (chosen().some((other) => other.id === item.id)) fit.append(el("em", { className: "mlb-in", textContent: "input" }));
+    if (centre && side === "outputs" && item.before) fit.append(el("button", { type: "button", className: `mlb-halves${bench.compare ? " on" : ""}`,
+      title: "Before / after: shows the picture before the flow. Drag the line left and right",
+      on: { click: (event) => { event.stopPropagation(); bench.compare = !bench.compare; saveBench(node); paint(); }, dblclick: (event) => event.stopPropagation() } }, el("i")));
     if (centre) fit.append(four(side, true));
     return box;
   }
@@ -494,12 +499,6 @@ function setupStudio(node) {
         const done = item && reached(item, limit);
         return button(`Enlarge ${limit}`, (event) => enlargeTo(event, item, limit), { off: off("upscale").off || done, title: done ? `Already ${limit}` : how(`Opens ENLARGE, ready for ${LIMITS[limit]}`) });
       }), button("Remove background", (event) => use(event, "background", [item]), { ...off("background"), title: how("Opens REMOVE THE BACKGROUND with this picture") }),
-      ...(input ? [] : [el("button", { type: "button", className: bench.compare ? "on" : "", textContent: "Before / after", disabled: !item?.before,
-        title: "Shows the picture before the flow: drag the line left and right", on: { click: attempt(() => {
-          bench.compare = grid || !bench.compare; // from the grid it opens the picture
-          bench.grid[side] = false;
-          saveBench(node);
-        }) } })]),
       button("Open folder", () => ask("open", item ? item.file : {}), { title: "Shows this picture in its folder" }),
       button(items.length > 1 ? `Delete ${items.length}` : "Delete", () => askDelete(side, items), { off: !item, title: "Moves it to the Recycle Bin" }));
     if (document.activeElement !== parts.slot) {
@@ -522,7 +521,7 @@ function setupStudio(node) {
         title: "Off: every result is saved. On: the new results are drafts, deleted when ComfyUI starts unless you save them", on: { click: attempt(() => { bench.draft = !bench.draft; saveBench(node); }) } }),
       el("small", { textContent: "Click: opens the flow · Ctrl + click: starts it" }));
     for (const side of SIDES) paintSide(side);
-    for (const other of app.graph?._nodes || []) if ([INPUT, START].includes(other.type)) other.studioRefresh?.();
+    for (const other of app.graph?._nodes || []) if ([INPUT, START, JOINER].includes(other.type)) other.studioRefresh?.();
     node.studioOffer();
     painted = signature();
   }
@@ -650,7 +649,7 @@ function setupResult(node) {
   node.studioRefresh();
 }
 
-const SETUPS = { [STUDIO]: setupStudio, [SLOTS]: setupSlots, [INPUT]: setupInput, [START]: setupInput, [RESULT]: setupResult };
+const SETUPS = { [STUDIO]: setupStudio, [SLOTS]: setupSlots, [INPUT]: setupInput, [START]: setupInput, [RESULT]: setupResult, [JOINER]: (node) => setupSheet(node, chosen) };
 
 app.registerExtension({
   name: "malaombra.images",

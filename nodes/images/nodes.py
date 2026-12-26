@@ -14,7 +14,7 @@ from comfy_execution.graph_utils import ExecutionBlocker
 from .malaombra import library, shelf, takes
 from .malaombra.bridge import run_node
 from .malaombra.models import EDIT_FILES, apply_loras
-from .malaombra.pictures import SHAPES, board, crop_square, head_box, parse_colour, plain, resize, subject_box
+from .malaombra.pictures import SHAPES, board, crop_square, head_box, parse_colour, place, plain, resize, subject_box
 
 Models = io.Custom("MALAOMBRA_MODELS")
 Loras = io.Custom("MALAOMBRA_LORAS")
@@ -352,14 +352,18 @@ class ReferenceBoard(io.ComfyNode):
             description="Several pictures in one, never cropped or stretched: two sheets then take one place instead of two.",
             inputs=[
                 Pictures.Input("pictures", tooltip="From the Image Studio, in the order of their numbers"),
-                io.Combo.Input("layout", options=["column", "row", "grid"], default="column", tooltip="One above the other, side by side, or both"),
-                io.Int.Input("max_side", default=2048, min=256, max=8192, step=64),
-                io.Int.Input("gap", default=24, min=0, max=256),
-                io.String.Input("colour", default="#D8D8D8")],
+                io.Combo.Input("layout", options=["column", "row", "grid", "custom"], default="column",
+                               tooltip="One above the other, side by side, or both. Custom: a sheet where you move every picture"),
+                io.Int.Input("max_side", default=2048, min=256, max=8192, step=64, tooltip="The longest side of the result, in pixels"),
+                io.Int.Input("gap", default=24, min=0, max=256, tooltip="Pixels between the pictures. In a custom layout they snap to this distance"),
+                io.Color.Input("colour", default="#FFFFFF", tooltip="The background"),
+                io.String.Input("sheet", default="", advanced=True, tooltip="The custom layout, written by the sheet")],
             outputs=[io.Image.Output(display_name="image")])
 
     @classmethod
-    def execute(cls, pictures, layout, max_side, gap, colour) -> io.NodeOutput:
+    def execute(cls, pictures, layout, max_side, gap, colour, sheet="") -> io.NodeOutput:
+        if layout == "custom":
+            return io.NodeOutput(place(pictures, json.loads(sheet or "{}"), parse_colour(colour), gap, max_side))
         return io.NodeOutput(board(pictures, layout, parse_colour(colour), gap, max_side))
 
 
@@ -562,7 +566,7 @@ class ImageStudio(io.ComfyNode):
     def execute(cls, state="", request="") -> io.NodeOutput:
         wanted = json.loads(request or "{}")
         flow = wanted.get("flow")
-        pictures = [library.shown_picture(file) for file in wanted.get("pictures") or []]
+        pictures = [library.shown_picture(file, transparent=flow == "join") for file in wanted.get("pictures") or []]
         if flow == "join" and len(pictures) < 2:
             raise ValueError("Select at least two pictures to join")
         # the flows that were not asked for stay still, also when the whole workflow runs

@@ -27,8 +27,8 @@ def kept_file(name, owner: str) -> Path:
     return path
 
 
-def open_picture(path: Path):
-    """A picture as the eye sees it: photos of a phone are turned upright, transparency becomes light grey."""
+def open_picture(path: Path, transparent=False):
+    """A picture as the eye sees it: photos of a phone are turned upright, transparency becomes light grey or stays in a fourth channel."""
     import numpy as np
     from PIL import Image, ImageOps
     import torch
@@ -37,18 +37,21 @@ def open_picture(path: Path):
         picture = ImageOps.exif_transpose(file)
         if picture.mode in ("RGBA", "LA", "PA") or "transparency" in picture.info:
             picture = picture.convert("RGBA")
-            picture = Image.alpha_composite(Image.new("RGBA", picture.size, (216, 216, 216, 255)), picture)
-        pixels = np.array(picture.convert("RGB"), dtype=np.float32) / 255
+            if not transparent:
+                picture = Image.alpha_composite(Image.new("RGBA", picture.size, (216, 216, 216, 255)), picture).convert("RGB")
+        else:
+            picture = picture.convert("RGB")
+        pixels = np.array(picture, dtype=np.float32) / 255
     return torch.from_numpy(pixels)[None]
 
 
-def kept_picture(name, owner: str):
-    return open_picture(kept_file(name, owner))
+def kept_picture(name, owner: str, transparent=False):
+    return open_picture(kept_file(name, owner), transparent)
 
 
-def shown_picture(file: dict):
+def shown_picture(file: dict, transparent=False):
     """A picture of a carousel."""
-    return kept_picture(f"{shelf.NAME}/{file.get('filename')}", "this carousel")
+    return kept_picture(f"{shelf.NAME}/{file.get('filename')}", "this carousel", transparent)
 
 
 def read(text: str) -> dict:

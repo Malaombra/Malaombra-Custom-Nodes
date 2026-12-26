@@ -109,7 +109,7 @@ def crop_square(image: torch.Tensor, x: float, y: float, side: float, colour) ->
 
 def board(images: list, layout: str = "auto", colour=(0.85, 0.85, 0.85), gap: int = 24, max_side: int = 2048) -> torch.Tensor:
     """Several pictures in one. Nothing is cropped or stretched."""
-    images = [image[:1, ..., :3] for image in images]
+    images = [image[:1] for image in images]
     if not images:
         raise ValueError("Connect at least one picture")
     if len(images) == 1 and layout == "auto":
@@ -153,7 +153,71 @@ def board(images: list, layout: str = "auto", colour=(0.85, 0.85, 0.85), gap: in
         for image in row:
             cell = max(8, int(height * image.shape[2] / image.shape[1]))
             cell = min(cell, width - x)
-            output[:, y:y + height, x:x + cell] = resize(image, cell, height)
+            lay(output, image, x, y, cell, height)
             x += cell + gap
         y += height + gap
+    return output
+
+
+def lay(sheet: torch.Tensor, image: torch.Tensor, x: int, y: int, width: int, height: int) -> None:
+    """Puts a picture on a sheet. Where the picture is transparent, the sheet stays."""
+    part = sheet[:, y:y + height, x:x + width]
+    if image.shape[-1] < 4:
+        part[:] = resize(image, width, height)
+        return
+    alpha = image[..., 3:4]
+    part[:] = (part * (1 - resize(alpha.expand(-1, -1, -1, 3), width, height)) + resize(image[..., :3] * alpha, width, height)).clamp(0, 1)
+
+
+SHEET = (1.0, 0.5625)
+
+
+def arrange(ratios: list, width: float, height: float, gap: float) -> list:
+    """Boxes (x, y, width, height) for pictures of these shapes, as large as they fit in equal cells. The same sums as web/join_sheet.js."""
+    count, best = len(ratios), None
+    for columns in range(1, count + 1):
+        rows = math.ceil(count / columns)
+        cell_w = max(1.0, (width - gap * (columns + 1)) / columns)
+        cell_h = max(1.0, (height - gap * (rows + 1)) / rows)
+        boxes = []
+        for index, ratio in enumerate(ratios):
+            row, column = divmod(index, columns)
+            missing = columns - min(columns, count - row * columns)  # a short last row stays in the middle
+            w = min(cell_w, cell_h * ratio)
+            boxes.append((gap + (column + missing / 2) * (cell_w + gap) + (cell_w - w) / 2, gap + row * (cell_h + gap) + (cell_h - w / ratio) / 2, w, w / ratio))
+        area = sum(box[2] * box[3] for box in boxes)
+        if best is None or area > best[0] * 1.001:
+            best = (area, boxes)
+    return best[1]
+
+
+def fit(box, ratio: float, width: float, height: float) -> tuple:
+    """The picture whole in its box, and the box inside the sheet."""
+    x, y, w, h = box
+    middle_x, middle_y = x + w / 2, y + h / 2
+    w = min(w, h * ratio, width, height * ratio)
+    h = w / ratio
+    return min(max(middle_x - w / 2, 0), width - w), min(max(middle_y - h / 2, 0), height - h), w, h
+
+
+def place(images: list, sheet: dict, colour=(1.0, 1.0, 1.0), gap: int = 24, max_side: int = 2048) -> torch.Tensor:
+    """Pictures on a sheet, each in its own box. Nothing is cropped or stretched.
+
+    `sheet` is {"size": [width, height], "boxes": {"2": [{"x", "y", "w", "h", "z"}, ...]}}: parts of max_side, with one
+    arrangement for every number of pictures. Without it the pictures arrange themselves. A larger z is more in front.
+    """
+    images = [image[:1] for image in images]
+    if not images:
+        raise ValueError("Connect at least one picture")
+    width, height = (max(16, round(max_side * min(1.0, float(side)))) for side in sheet.get("size") or SHEET)
+    ratios = [image.shape[2] / image.shape[1] for image in images]
+    saved = (sheet.get("boxes") or {}).get(str(len(images)))
+    if saved and len(saved) != len(images):
+        raise ValueError(f"The sheet has {len(saved)} boxes for {len(images)} pictures: press Arrange in the JOIN node")
+    boxes = [tuple(box[key] * max_side for key in "xywh") for box in saved] if saved else arrange(ratios, width, height, gap)
+    output = plain(width, height, colour)
+    for index in sorted(range(len(images)), key=lambda index: (saved[index].get("z", 0) if saved else 0, index)):
+        x, y, w, h = fit(boxes[index], ratios[index], width, height)
+        w, h = max(1, round(w)), max(1, round(h))
+        lay(output, images[index], min(round(x), width - w), min(round(y), height - h), w, h)
     return output

@@ -64,11 +64,41 @@ def spots_of(count: int, layout) -> list[str]:
     """Where each person is in a joined picture."""
     if count == 1:
         return [""]
+    if isinstance(layout, list) and len(layout) == count:
+        return spots_at(layout)
+    if isinstance(layout, list) or layout == "custom":
+        return [""] * count
     if count == 2 and layout != "grid":
         return ["at the top", "at the bottom"] if layout == "column" else ["on the left", "on the right"]
-    ordinals = ["first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth"]
     side = {"column": "from the top", "grid": "from left to right and from top to bottom"}.get(layout, "from the left")
-    return [f"{ordinals[min(i, 8)]} {side}" for i in range(count)]
+    return [f"{ORDINALS[min(i, 8)]} {side}" for i in range(count)]
+
+
+ORDINALS = ["first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth"]
+
+
+def spots_at(centres: list) -> list[str]:
+    """The same for pictures placed by hand: `centres` are [x, y] from 0 to 1."""
+    count, across, down = len(centres), [x for x, _ in centres], [y for _, y in centres]
+    wide, tall = max(across) - min(across), max(down) - min(down)
+    if count == 2:
+        along, words = (across, ("on the left", "on the right")) if wide >= tall else (down, ("at the top", "at the bottom"))
+        return [words[along[i] > along[1 - i] or (along[i] == along[1 - i] and i == 1)] for i in range(2)]
+
+    def ranked(key, side):
+        order = sorted(range(count), key=key)
+        return [f"{ORDINALS[min(order.index(i), 8)]} {side}" for i in range(count)]
+    if tall < 0.15:
+        return ranked(lambda i: across[i], "from the left")
+    if wide < 0.15:
+        return ranked(lambda i: down[i], "from the top")
+    words = []
+    for x, y in centres:
+        row, column = "top" if y < 0.4 else "bottom" if y > 0.6 else "", "left" if x < 0.4 else "right" if x > 0.6 else ""
+        words.append(f"at the {row} {column}".rstrip() if row else f"on the {column}" if column else "in the middle")
+    if len(set(words)) == count:
+        return words
+    return ranked(lambda i: (round(down[i] * 3), across[i]), "from left to right and from top to bottom")
 
 
 def labels(references: list) -> dict:

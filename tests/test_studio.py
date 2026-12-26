@@ -74,6 +74,15 @@ class References(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "up to 4 people"):
             references(s1={"parts": 3, "layout": "row"}, s2={"parts": 2, "layout": "row"})
 
+    def test_places_chosen_by_hand_become_words(self):
+        self.assertEqual(cast.spots_of(2, [[0.8, 0.5], [0.2, 0.6]]), ["on the right", "on the left"])
+        self.assertEqual(cast.spots_of(2, [[0.5, 0.2], [0.55, 0.8]]), ["at the top", "at the bottom"])
+        self.assertEqual(cast.spots_of(3, [[0.9, 0.5], [0.1, 0.5], [0.5, 0.52]]), ["third from the left", "first from the left", "second from the left"])
+        self.assertEqual(cast.spots_of(3, [[0.2, 0.5], [0.8, 0.2], [0.8, 0.8]]), ["on the left", "at the top right", "at the bottom right"])
+        crowded = cast.spots_of(4, [[0.1, 0.1], [0.3, 0.12], [0.9, 0.9], [0.1, 0.9]])
+        self.assertEqual(crowded[1], "second from left to right and from top to bottom")
+        self.assertEqual(cast.spots_of(3, [[0.2, 0.5], [0.8, 0.5]]), ["", "", ""])  # a picture that was already joined
+
     def test_all_nine_slots(self):
         found = references(**{f"s{n}": "" for n in range(1, 10)}, first="")
         self.assertEqual([item["slot"] for item in found], list(range(1, 10)))
@@ -134,6 +143,39 @@ class Pictures(unittest.TestCase):
             self.assertLessEqual(max(result.shape[1:3]), 700)
             for value in (0.1, 0.5, 0.9):
                 self.assertTrue(((result - value).abs() < 0.02).any(), (layout, value))
+
+    def test_pictures_placed_by_hand(self):
+        red, blue = torch.zeros(1, 100, 50, 3), torch.zeros(1, 100, 100, 3)
+        red[..., 0] = blue[..., 2] = 1
+        at = lambda result, x, y: [round(float(value), 2) for value in result[0, y, x]]
+        sheet = {"size": [1, 0.5], "boxes": {"2": [{"x": 0.5, "y": 0, "w": 0.25, "h": 0.5, "z": 1}, {"x": 0.4, "y": 0.1, "w": 0.3, "h": 0.3, "z": 0}]}}
+        result = pictures.place([red, blue], sheet, (1.0, 1.0, 1.0), 0, 1000)
+        self.assertEqual(tuple(result.shape), (1, 500, 1000, 3))
+        self.assertEqual([at(result, 100, 250), at(result, 420, 250), at(result, 600, 250), at(result, 760, 250)], [[1, 1, 1], [0, 0, 1], [1, 0, 0], [1, 1, 1]])
+        self.assertEqual(tuple(pictures.place([red, blue], sheet, (1.0, 1.0, 1.0), 0, 500).shape), (1, 250, 500, 3))  # everything follows max_side
+        # a picture of another shape stays whole in the box, and a box out of the sheet comes back
+        away = {"size": [1, 1], "boxes": {"1": [{"x": 0.9, "y": -0.2, "w": 0.4, "h": 0.4, "z": 0}]}}
+        result = pictures.place([red], away, (1.0, 1.0, 1.0), 0, 100)
+        self.assertEqual([at(result, 79, 10), at(result, 81, 1), at(result, 99, 38), at(result, 90, 41)], [[1, 1, 1], [1, 0, 0], [1, 0, 0], [1, 1, 1]])
+
+    def test_pictures_arrange_themselves_inside_the_sheet(self):
+        for count in range(1, 10):
+            ratios = [0.5, 1.8, 1, 0.7, 2.5, 1, 0.4, 1.2, 1][:count]
+            for width, height in ((1000, 562), (562, 1000), (300, 300)):
+                boxes = pictures.arrange(ratios, width, height, 20)
+                for index, (x, y, w, h) in enumerate(boxes):
+                    self.assertAlmostEqual(w / h, ratios[index])
+                    self.assertTrue(x >= 19.99 and y >= 19.99 and x + w <= width - 19.99 and y + h <= height - 19.99)
+                    for a, b, c, d in boxes[:index]:
+                        self.assertTrue(x >= a + c or a >= x + w or y >= b + d or b >= y + h)
+
+    def test_a_transparent_picture_shows_the_sheet(self):
+        image = torch.ones(1, 40, 40, 4)
+        image[..., :3] = 0
+        image[:, :, 20:, 3] = 0
+        for result in (pictures.place([image], {"size": [1, 1]}, (0.0, 1.0, 0.0), 0, 40), pictures.board([image, image], "row", (0.0, 1.0, 0.0), 0, 80)):
+            self.assertEqual([round(float(value), 2) for value in result[0, 20, 30]], [0, 1, 0])
+            self.assertEqual([round(float(value), 2) for value in result[0, 20, 5]], [0, 0, 0])
 
     def test_head_of_an_upright_figure(self):
         mask = torch.zeros(1000, 500)
@@ -435,7 +477,7 @@ class Nodes(unittest.TestCase):
     def test_only_the_chosen_flow_gets_pictures(self):
         images = load_nodes("images")
         self.addCleanup(setattr, images.library, "shown_picture", images.library.shown_picture)
-        images.library.shown_picture = lambda file: file
+        images.library.shown_picture = lambda file, transparent=False: file
         blocked = lambda flow, count: [type(value).__name__ == "ExecutionBlocker" for value in images.ImageStudio.execute(
             request=json.dumps({"flow": flow, "pictures": list(range(count))})).result]
         self.assertEqual(blocked("edit", 1), [False, True, True, True])
