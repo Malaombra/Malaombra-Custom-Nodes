@@ -76,6 +76,13 @@ function baseAt(items) {
 const baseOf = (items) => items[baseAt(items)];
 /** A mask counts when the result has the size of the base picture and no preset writes the request: `EditSize` in nodes/images/nodes.py. */
 const masking = (items) => { const maker = owner("edit", "base"); return Boolean(maker && baseOf(items) && presetOf(maker) === "none" && value(maker, "shape") === "automatic"); };
+/** What saving a mask changes in EDIT, when it would not count now. */
+function maskNote(items) {
+  const maker = owner("edit", "base"), preset = maker && presetOf(maker);
+  if (!maker || masking(items)) return "";
+  return preset !== "none" ? `The preset '${preset}' makes a whole new picture. Saving the mask sets the preset to 'none': then write the change in the prompt.`
+    : "Saving the mask sets the shape to 'automatic': the result has the size of this picture.";
+}
 /** The masks are kept by the INPUT node of EDIT, one for each of the last pictures that were painted. */
 const MASKS = 8;
 const masksOf = (node) => node?.properties?.malaombraMasks || {};
@@ -83,8 +90,12 @@ const masksOf = (node) => node?.properties?.malaombraMasks || {};
 const strokesOf = (item) => { const kept = masksOf(inputOf("edit"))[item.id]; return kept?.of === item.version ? kept.strokes : null; };
 const maskOf = (items) => masking(items) ? strokesOf(baseOf(items)) : null;
 function keepMask(node, { id, version }, strokes) {
-  const { [id]: _, ...others } = masksOf(node);
+  const { [id]: _, ...others } = masksOf(node), maker = owner("edit", "base");
   app.graph.beforeChange?.(node);
+  if (strokes && maker) { // whoever paints a mask wants it to count
+    if (presetOf(maker) !== "none") setValue(maker, "task", "none");
+    setValue(maker, "shape", "automatic");
+  }
   (node.properties ||= {}).malaombraMasks = Object.fromEntries([...Object.entries(others), ...(strokes ? [[id, { of: version, strokes }]] : [])].slice(-MASKS));
   app.graph.afterChange?.(node); // Ctrl+Z, and the workflow has something to save
 }
@@ -663,14 +674,13 @@ function setupInput(node) {
   const card = (items, flow) => {
     const item = items[at], many = items.length > 1, maker = many && flow === "edit" && owner("edit", "base");
     const base = maker && !RULES.edit(maker).off.base ? baseAt(items) : null;
-    const mine = flow === "edit" && at === baseAt(items), ready = mine && masking(items), strokes = mine && maskOf(items);
+    const mine = flow === "edit" && at === baseAt(items), strokes = mine && maskOf(items);
     const box = el("div", { className: "mlb-goes", title: `${item.id}\nClick: shows it in the Image Studio`, on: { click: () => { const studio = find(STUDIO); show(studio, item.id); visit(studio, false); } } },
       el("img", { src: smallUrl(item), draggable: false }), ...(strokes ? [maskSheet(item, strokes)] : []), ...(!many ? [] : [
         el("b", { textContent: at + 1 }),
         el("button", { type: "button", textContent: "‹", disabled: !at, on: { click: turn(-1) } }), el("button", { type: "button", textContent: "›", disabled: at === items.length - 1, on: { click: turn(1) } })]),
-      ...(!mine ? [] : [el("button", { type: "button", className: `mlb-pencil${strokes ? " on" : ""}`, disabled: !ready, textContent: "✎",
-        title: ready ? "Mask: paint the part of the picture to change. The rest stays as it is" : "A mask needs the shape 'automatic' and no preset",
-        on: { click: (event) => { event.stopPropagation(); openMask(item, strokesOf(item) || [], (next) => { keepMask(node, item, next); node.studioRefresh(); find(STUDIO)?.studioPaint(); }); } } })]),
+      ...(!mine ? [] : [el("button", { type: "button", className: `mlb-pencil${strokes ? " on" : ""}`, title: "Mask: paint the part of the picture to change. The rest stays as it is",
+        on: { click: (event) => { event.stopPropagation(); openMask(item, strokesOf(item) || [], (next) => { keepMask(node, item, next); node.studioRefresh(); find(STUDIO)?.studioPaint(); }, maskNote(items)); } } }, el("i"))]),
       ...(base === null ? [] : [el("button", { type: "button", className: `mlb-base${base === at ? " on" : ""}`, textContent: base === at ? "base" : "use as base", title: "The picture to edit: the result has its size. The others are references",
         on: { click: (event) => { event.stopPropagation(); setValue(maker, "base", String(at + 1)); node.studioRefresh(); } } })]));
     box.style.setProperty("--shape", item.width / item.height || 1);
