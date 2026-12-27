@@ -145,16 +145,46 @@ function wake(end) {
 }
 /** The node of a flow that has this field: the subgraph shows the fields of its steps. */
 const owner = (flow, field) => { const end = resultOf(flow); return end && groupOf(end).find((node) => node !== end && widget(node, field)); };
+/**
+ * Turbo cannot read a negative prompt, so only one of the two switches is on: the last one that was turned on. Without the
+ * negative prompt turbo comes back, if that is what had switched it off.
+ */
+function oneSwitch(node) {
+  if (node.studioTurning) return; // the rules are read more than once before the switch moves
+  const turbo = value(node, "turbo"), negative = value(node, "negative"), before = node.studioNegative, kept = (node.properties ||= {});
+  const turn = (name, on) => {
+    node.studioTurning = true;
+    queueMicrotask(() => { node.studioTurning = false; setValue(node, name, on); }); // not in the middle of a drawing
+  };
+  node.studioNegative = negative;
+  if (turbo && negative && before) {
+    node.studioNegative = false;
+    delete kept.malaombraTurbo;
+    turn("negative", false);
+  } else if (turbo && negative) {
+    kept.malaombraTurbo = true;
+    turn("turbo", false);
+  } else if (!negative && kept.malaombraTurbo) {
+    delete kept.malaombraTurbo;
+    turn("turbo", true);
+  }
+}
+/** What GENERATE and EDIT have in common. */
+function making(node) {
+  const negative = value(node, "negative"), turbo = value(node, "turbo") && !negative, custom = value(node, "shape") === "width × height";
+  return { off: { turbo: false, steps: turbo, cfg: turbo || negative, sampler_name: turbo, scheduler: turbo, width: !custom, height: !custom, size: custom },
+    hidden: { negative_prompt: !negative, negative_strength: !negative } };
+}
 /** Which fields of a flow act now. The others are grey, or not shown at all. */
 const RULES = {
   generate(node) {
-    const negative = value(node, "negative"), turbo = value(node, "turbo") && !negative, custom = value(node, "shape") === "width × height";
-    return { off: { turbo: negative, steps: turbo, cfg: turbo || negative, sampler_name: turbo, scheduler: turbo, width: !custom, height: !custom, size: custom },
-      hidden: { negative_prompt: !negative, negative_strength: !negative } };
+    oneSwitch(node);
+    return making(node);
   },
   edit(node) {
     fillPrompt(node);
-    const { off, hidden } = RULES.generate(node);
+    if (!withH3()) oneSwitch(node);
+    const { off, hidden } = making(node);
     off.size ||= !editShape(node);
     off.base = entering < 2 || (presetOf(node) !== "none" && Boolean(editShape(node)));
     // H3 Image has its own six steps, and reads no negative prompt
