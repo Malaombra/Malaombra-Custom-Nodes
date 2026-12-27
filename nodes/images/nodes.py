@@ -31,8 +31,20 @@ SIZES = [f"{pixels} px" for pixels in (1024, 1280, 1536, 1920, 2048)]
 AUTO, CUSTOM = "automatic", "width × height"
 
 FREE = "none"
+# Letter by letter the sentences that the BFS LoRAs were trained with. <image1> is always the base, <image2> the person to put in.
+SWAPS = {
+    "head swap": (
+        "head_swap: start with <image1> as the base image, keeping its lighting, environment, and background. remove the head from "
+        "<image1> completely and replace it with the head from <image2>, strictly preserving the hair, eye color, nose structure from "
+        "<image2>. copy the direction of the eye, head rotation, micro expressions from <image1>, high quality, sharp details, 4k"),
+    "body swap": (
+        "body_swap: start with <image1> as the base image, keeping its lighting, environment, and background. replace the body from "
+        "<image1> with the body from <image2>, strictly preserving pose, background, lightning and structure from <image2>. copy the "
+        "pose, direction of the eye, head rotation, micro expressions from <image1>"),
+}
 TASKS = {
     FREE: "",
+    **SWAPS,
     "character sheet": (
         "Create a character reference sheet of the person in the input image: one wide image with four views of the same person "
         "side by side on a plain light grey studio background. From left to right: full-body front view, full-body left side view, "
@@ -265,7 +277,10 @@ class EditInstructions(io.ComfyNode):
             task = FREE  # the text of the preset was replaced: this is an edit like the others
         count = len(pictures or [])
         base = base_of(count, base)
-        text = for_the_model(text, order_of(count, base))
+        if task not in SWAPS:
+            text = for_the_model(text, order_of(count, base))
+        elif count < 2:
+            raise ValueError(f"The preset '{task}' needs two pictures: the base, and one with the person to put in")
         if task == FREE and count and base is not None:
             painted, box = area.over(mask, pictures[base])
             if box:  # what is outside is safe; without the place what is added may end there, cut

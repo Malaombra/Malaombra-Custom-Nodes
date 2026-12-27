@@ -70,7 +70,7 @@ function snap(pairs, near) {
 
 /** One view of the sheet: in the node, or large in a window. `nodeOf` finds the node again after an undo. */
 function sheetView(nodeOf, pictures, repaint, large) {
-  const page = el("div", { className: "mlb-page" }), desk = el("div", { className: "mlb-desk" }, page), empty = el("p", { textContent: "Select at least two pictures in the Image Studio" });
+  const page = el("div", { className: "mlb-page" }), desk = el("div", { className: "mlb-desk" }, page), empty = el("p", { textContent: "Select two or more pictures in the Image Studio, then press Join selected" });
   const guides = ["down", "across"].map((way) => el("i", { className: `mlb-guide ${way}`, hidden: true }));
   let drawn = null, places = [], moving = false;
 

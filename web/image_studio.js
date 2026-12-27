@@ -169,28 +169,44 @@ function oneSwitch(node) {
     turn("turbo", true);
   }
 }
+/** The settings of the sampler: what turbo wants, and what a flow starts from without it. */
+const SAMPLING = ["steps", "cfg", "sampler_name", "scheduler"];
+const TURBO = { generate: [4, 1, "euler", "beta"], edit: [6, 1, "euler", "simple"] }, SLOW = { generate: [12, 1, "euler", "beta"], edit: [30, 1, "euler", "simple"] };
+/** Turning turbo on writes its settings in the fields, turning it off brings back yours. After that they are free to change. */
+function settle(node, flow) {
+  const turbo = Boolean(value(node, "turbo")), kept = (node.properties ||= {});
+  if (node.studioTurning || turbo === Boolean(kept.malaombraWithTurbo)) return;
+  kept.malaombraWithTurbo = turbo;
+  if (turbo) kept.malaombraSampling = SAMPLING.map((name) => value(node, name));
+  const next = turbo ? TURBO[flow] : kept.malaombraSampling || SLOW[flow];
+  queueMicrotask(() => SAMPLING.forEach((name, at) => setValue(node, name, next[at]))); // not in the middle of a drawing
+}
 /** What GENERATE and EDIT have in common. */
 function making(node) {
-  const negative = value(node, "negative"), turbo = value(node, "turbo") && !negative, custom = value(node, "shape") === "width × height";
-  return { off: { turbo: false, steps: turbo, cfg: turbo || negative, sampler_name: turbo, scheduler: turbo, width: !custom, height: !custom, size: custom },
+  const negative = value(node, "negative"), custom = value(node, "shape") === "width × height";
+  // a workflow from before 2026-12-27 has one cfg for both
+  return { off: { turbo: false, negative: false, steps: false, cfg: negative && Boolean(widget(node, "negative_strength")), sampler_name: false, scheduler: false, width: !custom, height: !custom, size: custom },
     hidden: { negative_prompt: !negative, negative_strength: !negative } };
 }
 /** Which fields of a flow act now. The others are grey, or not shown at all. */
 const RULES = {
   generate(node) {
     oneSwitch(node);
+    settle(node, "generate");
     return making(node);
   },
   edit(node) {
     fillPrompt(node);
-    if (!withH3()) oneSwitch(node);
+    if (!withH3()) {
+      oneSwitch(node);
+      settle(node, "edit");
+    }
     const { off, hidden } = making(node);
     off.size ||= !editShape(node);
     off.base = entering < 2 || (presetOf(node) !== "none" && Boolean(editShape(node)));
     // H3 Image has its own six steps, and reads no negative prompt
     if (withH3()) return { off: { ...off, turbo: true, negative: true, steps: true, cfg: true, sampler_name: true, scheduler: true }, hidden: { negative_prompt: true, negative_strength: true } };
-    // a workflow from before 2026-12-27 has one cfg for both
-    return { off: { ...off, negative: false, cfg: widget(node, "negative_strength") ? off.cfg : off.steps }, hidden };
+    return { off, hidden };
   },
   upscale(node) {
     const creative = String(value(node, "method")).startsWith("creative");
@@ -201,6 +217,8 @@ const RULES = {
 const RULED = { generate: "turbo", edit: "turbo", upscale: "up_to", background: "transparent" }; // a field that only the node of that flow has
 
 let presets = {}, ownShapes = {}; // name -> text, and name -> shape, as nodes/images/nodes.py has them
+/** The preset that puts one person in the place of another, when that is what EDIT will do. */
+const swapping = () => { const maker = owner("edit", "base"), preset = maker && presetOf(maker); return / swap$/.test(preset) ? preset : ""; };
 let entering = 0; // how many pictures go in EDIT now
 /**
  * A preset writes its text in the prompt, where it can be changed. What was added after the text of a preset follows to
@@ -230,9 +248,9 @@ function report(flow, text, kind) {
 }
 /** A button of the Image Studio opens the card of a flow, with these pictures going in. With Ctrl it starts the flow. */
 function use(event, flow, items = []) {
-  const studio = find(STUDIO), end = resultOf(flow);
+  const end = resultOf(flow);
   if (!end) throw new Error("This flow is not in the workflow");
-  if (items.length) readBench(studio).feed = items.map((item) => item.id);
+  if (items.length) feeds[flow] = items.map((item) => item.id);
   if (event?.ctrlKey || event?.metaKey) return start(flow, items);
   wake(end);
   end.studioSay("");
@@ -248,8 +266,7 @@ function start(flow, items = []) {
     wake(end);
     const larger = flow === "upscale" && owner(flow, "up_to"), size = larger && enlarged(items[0], larger);
     if (larger && !size) return report(flow, `This picture is already ${value(larger, "up_to").split(" ")[0]}: there is nothing to enlarge`);
-    // the result will not take the place of these pictures: the same flow can be tried again on them
-    if (studio && items.length) readBench(studio).feed = items.map((item) => item.id);
+    if (items.length) feeds[flow] = items.map((item) => item.id);
     const maker = ["generate", "edit"].includes(flow) && owner(flow, "seed");
     if (maker && freshSeed(end)) setValue(maker, "seed", Math.floor(Math.random() * 0xffffffff));
     const steps = [...(items.length === 1 && items[0].steps || []), MADE[flow] + (flow === "edit" && withH3() ? " with H3 Image" : "")];
@@ -291,7 +308,7 @@ function readBench(node) {
     }
     // it always opens on the last picture, one at a time
     node.studioBench = { notes, compare: Boolean(saved.compare), draft: Boolean(saved.draft), picks: (saved.picks || []).map((id) => String(id).split("/").pop()),
-      at: { inputs: null, outputs: null }, grid: { inputs: false, outputs: false }, feed: null, asking: null };
+      at: { inputs: null, outputs: null }, grid: { inputs: false, outputs: false }, asking: null };
   }
   return node.studioBench;
 }
@@ -306,21 +323,18 @@ function currentOf(node, side) {
   return list.find((item) => item.id === at[side]) || list[0];
 }
 /**
- * The pictures that go into a flow now, the same for all the flows: the selected ones, or the last one that was clicked.
- * A button under a carousel sends its own. At the beginning, the newest of all.
+ * The pictures of each flow. Only its own buttons put them here: choosing or selecting a picture sends it nowhere, and a
+ * result does not take their place, so the same flow can be tried again. An opened workflow begins with empty flows.
  */
-function chosen() {
-  const node = find(STUDIO);
-  if (!node) return [];
-  const all = allOf(node), bench = readBench(node), have = (ids) => (ids || []).map((id) => all.get(id)).filter(Boolean);
-  const [mine, made] = SIDES.map((side) => listOf(node, side)[0]), newest = made && (!mine || made.time >= mine.time) ? made : mine;
-  return [have(bench.feed), have(bench.picks), have([newest?.id])].find((items) => items.length) || [];
+const feeds = {};
+function sent(flow) {
+  const studio = find(STUDIO), all = studio && feeds[flow]?.length ? allOf(studio) : null;
+  return all ? feeds[flow].map((id) => all.get(id)).filter(Boolean) : [];
 }
-/** Empties the selection. The first picture of it stays the one that goes in. */
+/** The flows that have this picture, in words. */
+const goesTo = (id) => Object.keys(feeds).filter((flow) => feeds[flow].includes(id)).map((flow) => FLOWS[flow]).join(", ");
 function clearPicks(node) {
-  const bench = readBench(node), [first] = chosen();
-  bench.picks = [];
-  bench.feed = first ? [first.id] : null;
+  readBench(node).picks = [];
   saveBench(node);
 }
 function saveBench(node) {
@@ -340,16 +354,10 @@ function show(node, id) {
   if (side && bench.grid[side]) node.studioReveal(side, id);
   return side;
 }
-/** The user chose this picture: it is also the one that goes into the flows, unless there is a selection. */
-function select(node, id) {
-  const bench = readBench(node);
-  bench.feed = bench.picks.length ? null : [id];
-  return show(node, id);
-}
 
 async function receive(node, files) {
   await readFolder();
-  for (const file of files) if (select(node, file.filename) === "outputs") node.studioTell("This picture was already in the results");
+  for (const file of files) if (show(node, file.filename) === "outputs") node.studioTell("This picture was already in the results");
 }
 async function upload(node, files) {
   const stored = [];
@@ -414,10 +422,10 @@ function setupStudio(node) {
       tools: el("div", { className: "mlb-bar mlb-middle" }), slot: el("select"), give: el("div", { className: "mlb-bar mlb-middle" }) };
     parts.box = el("section", { className: `mlb-side ${side}` }, parts.head, parts.stage, el("div", { className: "mlb-over up" }, parts.asking), parts.about, parts.tools, parts.give);
     parts.grid = pictureGrid({
-      current: (id) => select(node, id),
-      open: (id) => { readBench(node).grid[side] = false; select(node, id); },
+      current: (id) => show(node, id),
+      open: (id) => { readBench(node).grid[side] = false; show(node, id); },
       pick: (ids, add) => pick(ids, add),
-      menu: (event, id) => { select(node, id); menu(event, side, id); },
+      menu: (event, id) => { show(node, id); menu(event, side, id); },
     });
     // a click gives the keyboard to this side, so Ctrl+V and Delete arrive here and not to the canvas
     parts.box.tabIndex = -1;
@@ -452,7 +460,6 @@ function setupStudio(node) {
   const pick = (ids, add = false) => {
     const bench = readBench(node), out = !add && ids.every((id) => bench.picks.includes(id));
     bench.picks = out ? bench.picks.filter((id) => !ids.includes(id)) : [...bench.picks, ...ids.filter((id) => !bench.picks.includes(id))];
-    bench.feed = bench.picks.length ? null : ids.slice(-1);
     saveBench(node);
     paint();
   };
@@ -468,8 +475,7 @@ function setupStudio(node) {
     bench.asking = null;
     try { await ask("remove", { filenames: ids }); } finally { await readFolder(); }
     bench.at[side] = next?.id || null;
-    bench.feed = (bench.feed || []).filter((id) => !ids.includes(id));
-    if (!bench.feed.length) bench.feed = next && !bench.picks.some((id) => !ids.includes(id)) ? [next.id] : null;
+    for (const flow in feeds) feeds[flow] = feeds[flow].filter((id) => !ids.includes(id));
     saveBench(node);
     tell(ids.length > 1 ? `${ids.length} pictures are in the Recycle Bin` : "The picture is in the Recycle Bin");
   }
@@ -504,7 +510,7 @@ function setupStudio(node) {
   function press(event, side) {
     if (/^(INPUT|SELECT|TEXTAREA)$/.test(event.target.tagName)) return;
     const bench = readBench(node), list = listOf(node, side), item = currentOf(node, side), at = list.findIndex((other) => other.id === item?.id), grid = bench.grid[side];
-    const go = (step) => () => { const next = list[Math.max(0, Math.min(list.length - 1, at + step))]; if (next) select(node, next.id); };
+    const go = (step) => () => { const next = list[Math.max(0, Math.min(list.length - 1, at + step))]; if (next) show(node, next.id); };
     const right = grid ? 1 : -1; // the grid begins with the newest; one at a time, the newest is the last on the right
     const act = {
       ArrowLeft: go(-right), ArrowRight: go(right), Home: go(-right * list.length), End: go(right * list.length),
@@ -538,9 +544,9 @@ function setupStudio(node) {
     const image = el("img", { src: centre ? viewUrl(item.file) : smallUrl(item), draggable: false, title: item.note || item.id });
     image.addEventListener("error", () => { readFolder().then(paint, () => {}); }, { once: true }); // it has just gone, or ComfyUI is restarting
     const box = el("div", { className: `mlb-shot ${place}`, on: {
-      click: () => select(node, item.id),
+      click: () => show(node, item.id),
       dblclick: () => { if (centre) showGrid(side, true); },
-      contextmenu: (event) => { event.preventDefault(); event.stopPropagation(); select(node, item.id); menu(event, side, item.id); } } });
+      contextmenu: (event) => { event.preventDefault(); event.stopPropagation(); show(node, item.id); menu(event, side, item.id); } } });
     // the frame has the shape of the picture, so the circle lies on its corner
     const fit = el("div", { className: item.clear ? "mlb-fit clear" : "mlb-fit" }, image);
     fit.style.setProperty("--shape", (item.width || 1) / (item.height || 1));
@@ -548,7 +554,7 @@ function setupStudio(node) {
     if (centre && side === "outputs" && bench.compare && item.before) fit.append(slider(item));
     if (centre || order >= 0) fit.append(el("button", { type: "button", className: `mlb-pick${order >= 0 ? " on" : ""}`, title: "Click: select, in order",
       textContent: order >= 0 ? order + 1 : "", on: { click: (event) => { event.stopPropagation(); pick([item.id]); } } }));
-    if (chosen().some((other) => other.id === item.id)) fit.append(el("em", { className: "mlb-in", textContent: "input" }));
+    if (goesTo(item.id)) fit.append(el("em", { className: "mlb-in", textContent: `input · ${goesTo(item.id)}` }));
     if (centre && side === "outputs" && item.before) fit.append(el("button", { type: "button", className: `mlb-halves${bench.compare ? " on" : ""}`,
       title: "Before / after: shows the picture before the flow. Drag the line left and right",
       on: { click: (event) => { event.stopPropagation(); bench.compare = !bench.compare; saveBench(node); paint(); }, dblclick: (event) => event.stopPropagation() } }, el("i")));
@@ -568,10 +574,10 @@ function setupStudio(node) {
     parts.box.classList.toggle("folder", grid);
     if (grid) {
       if (parts.stage.firstChild !== parts.grid.box) parts.stage.replaceChildren(parts.grid.box);
-      parts.grid.paint(list, { current: item.id, picks: bench.picks, used: usedPictures(), feed: chosen().map((other) => other.id) });
+      parts.grid.paint(list, { current: item.id, picks: bench.picks, used: usedPictures(), goesTo });
     } else parts.stage.replaceChildren(...(item
-      ? [button("‹", () => select(node, older.id), { off: !older, title: "Older" }), picture(side, older, "aside"), picture(side, item, "centre"), picture(side, newer, "aside"),
-        button("›", () => select(node, newer.id), { off: !newer, title: "Newer" })]
+      ? [button("‹", () => show(node, older.id), { off: !older, title: "Older" }), picture(side, older, "aside"), picture(side, item, "centre"), picture(side, newer, "aside"),
+        button("›", () => show(node, newer.id), { off: !newer, title: "Newer" })]
       : [el("p", { textContent: folder.problem || (!folder.ready ? "Reading the folder…" : input ? "Load a picture, drop it here, or click here and press Ctrl+V" : "The results appear here") })]));
     parts.about.textContent = item ? [!item.kept && "DRAFT", item.note || item.id, `${item.width}×${item.height}`, item.seed !== undefined && `seed ${item.seed}`, item.parts > 1 && `${item.parts} joined`]
       .filter(Boolean).join(" · ") : "";
@@ -668,13 +674,21 @@ function setupSlots(node) {
 
 // -- the end of a flow ----------------------------------------------------------------
 
+/** An empty flow says which button of the Image Studio fills it. */
+const FILL = { edit: "Press Edit under a picture, or Edit selected", join: "Select two or more pictures and press Join selected",
+  upscale: "Press Enlarge 2K or Enlarge 4K under a picture", background: "Press Remove background under a picture" };
 /** The pictures for a flow, what to say about them, and what stops it. */
 function going(flow) {
-  const all = chosen(), many = all.length;
+  const all = sent(flow), many = all.length;
   if (flow === "generate") return { items: [], text: "" };
-  if (!many) return { items: [], text: "Load a picture in the Image Studio", stop: true };
+  if (!many) return { items: [], text: FILL[flow], stop: true };
   if (flow === "join") return { items: all, text: many < 2 ? "Select at least two pictures" : `${many} pictures, in this order`, stop: many < 2 };
-  if (flow === "edit" && many > 6) return { items: all, text: `6 pictures at most: ${many} are selected`, stop: true };
+  if (flow === "edit" && many > 6) return { items: all, text: `6 pictures at most: here they are ${many}`, stop: true };
+  if (flow === "edit" && swapping()) {
+    const base = Math.max(0, baseAt(all));
+    if (many < 2) return { items: all, text: `'${swapping()}' needs two pictures: this one, and one of the person to put in. Select both and press Edit selected`, stop: true };
+    return { items: all, text: `Picture ${base + 1} gives the place and the pose, picture ${base ? 1 : 2} the person` };
+  }
   if (many === 1 || flow !== "edit") return { items: all.slice(0, 1), text: `${all[0].id} · ${all[0].width}×${all[0].height}${many > 1 ? ` · only the first of ${many}` : ""}` };
   return { items: all, text: `${many} pictures: <image1> to <image${many}>` };
 }
@@ -696,8 +710,9 @@ function outcome(flow, items) {
 /** The left end of a flow: the pictures that go in. */
 function setupInput(node) {
   const flowOf = () => value(node, "flow");
-  const feed = el("div", { className: "mlb-feed" }), caption = el("span", { className: "mlb-about" });
-  panel(node, 120, el("div", { className: "mlb mlb-card" }, feed, caption));
+  const feed = el("div", { className: "mlb-feed" }), caption = el("span", { className: "mlb-about mlb-wrap" });
+  const out = el("button", { type: "button", textContent: "Take out", title: "Empties this flow. The files stay", on: { click: () => { delete feeds[flowOf()]; node.studioRefresh(); find(STUDIO)?.studioPaint(); } } });
+  panel(node, 120, el("div", { className: "mlb mlb-card" }, feed, caption, out));
 
   let drawn = null, before = [], at = 0;
   const turn = (step) => (event) => { event.stopPropagation(); at += step; node.studioRefresh(); };
@@ -736,10 +751,11 @@ function setupInput(node) {
     if (key !== drawn) {
       drawn = key;
       feed.replaceChildren(...(items.length ? [card(items, flow)] : []));
+      out.hidden = !items.length;
       node.setDirtyCanvas?.(true, true); // the fields of the flow are greyed at a drawing
     }
     caption.textContent = caption.title = text;
-    caption.classList.toggle("bad", Boolean(stop));
+    caption.classList.toggle("bad", Boolean(stop && items.length)); // an empty flow is no mistake
   };
   node.studioRefresh();
 }
@@ -765,7 +781,7 @@ function setupResult(node) {
     make.textContent = FLOWS[flow];
     make.disabled = Boolean(stop);
     result.textContent = stop ? text : outcome(flow, items);
-    result.classList.toggle("bad", Boolean(stop));
+    result.classList.toggle("bad", Boolean(stop && items.length));
     result.hidden = !result.textContent;
     seeds.hidden = !["generate", "edit"].includes(flow);
     fresh.checked = freshSeed(node);
@@ -773,7 +789,7 @@ function setupResult(node) {
   node.studioRefresh();
 }
 
-const SETUPS = { [STUDIO]: setupStudio, [SLOTS]: setupSlots, [INPUT]: setupInput, [RESULT]: setupResult, [JOINER]: (node) => setupSheet(node, chosen) };
+const SETUPS = { [STUDIO]: setupStudio, [SLOTS]: setupSlots, [INPUT]: setupInput, [RESULT]: setupResult, [JOINER]: (node) => setupSheet(node, () => sent("join")) };
 
 app.registerExtension({
   name: "malaombra.images",
@@ -804,10 +820,7 @@ app.registerExtension({
         // ComfyUI repeats its last answer when nothing changed, so "fresh" counts once
         report(flow, fresh && !seen.has(file.filename) ? `${FLOWS[flow]} · ${width}×${height}` : "Same settings, same picture: change the seed or the text");
         seen.add(file.filename);
-        readFolder().then(() => {
-          if (flow === "generate") select(studio, file.filename); // nothing went in, so the new picture is the next to go in
-          else show(studio, file.filename);
-        }, (error) => report(flow, `Error: ${error.message}`, "bad"));
+        readFolder().then(() => { show(studio, file.filename); }, (error) => report(flow, `Error: ${error.message}`, "bad"));
       }
       return result;
     };

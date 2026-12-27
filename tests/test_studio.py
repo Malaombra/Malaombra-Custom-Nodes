@@ -411,6 +411,19 @@ class Nodes(unittest.TestCase):
         self.assertEqual(images.EditInstructions.execute("character sheet", "", "2", [0] * 3).result, (images.TASKS["character sheet"], "character sheet"))
         self.assertEqual(images.EditInstructions.execute("none", "x", "1", None).result, ("x", "none"))
 
+    def test_a_swap_reads_the_sentence_of_its_lora(self):
+        images = load_nodes("images")
+        two = [torch.zeros(1, 1024, 768, 3), torch.zeros(1, 640, 1280, 3)]
+        for task, text in images.SWAPS.items():
+            # the base is <image1> for the model whichever it is in the selection, so the sentence never changes
+            for base in ("1", "2"):
+                self.assertEqual(images.EditInstructions.execute(task, f"{text} Red shoes", base, two).result, (f"{text} Red shoes", task))
+            self.assertRegex(text, rf"^{task.replace(' ', '_')}: start with <image1> as the base image, .* from <image2>")
+            with self.assertRaisesRegex(ValueError, "needs two pictures"):
+                images.EditInstructions.execute(task, "", "1", two[:1])
+            width, height, seen, _, back = images.EditSize.execute(two, task, "2", images.AUTO, "1536 px", 640, 480).result
+            self.assertEqual((back["size"], seen[0].shape[1:3], seen[1].shape), ((1280, 640), (height, width), two[0].shape))
+
     def test_an_edit_inside_a_mask(self):
         images = load_nodes("images")
         picture = torch.rand(1, 1200, 900, 3)
