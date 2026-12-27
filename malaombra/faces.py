@@ -220,15 +220,13 @@ def faces_of(path: Path) -> list[dict]:
 
 
 # How alike two faces are, from 0 to 100. The measures come from pictures made here: the same photo saved again, darker, turned or
-# in grey stays above 85; an edit that keeps the person above 75; one that puts in another person falls below 35. Two different
-# photos of one person are less alike than a photo and its edit, so a reference has a scale of its own.
-SCALES = {"photo": (75, 45), "person": (50, 35)}  # the same person from the first number up, another one below the second
+# in grey stays above 85; an edit that keeps the person above 75; one that puts in another person falls below 35.
+SAME, CLOSE = 75, 50  # the same person from the first number up, another one below the second
 TURNED, TILTED = 0.35, 0.12  # how much the angle of two faces may differ: beyond, the number is lower than it should be
 
 
-def says(score: int, scale: str) -> str:
-    same, other = SCALES[scale]
-    return "same" if score >= same else "close" if score >= other else "changed"
+def says(score: int) -> str:
+    return "same" if score >= SAME else "close" if score >= CLOSE else "changed"
 
 
 def doubt(face: dict, others: list) -> str:
@@ -239,9 +237,9 @@ def doubt(face: dict, others: list) -> str:
     return "seen from another angle, so the number is lower than it should be" if all(map(apart, others)) else ""
 
 
-def answer(score: float, scale: str, face: dict, others: list) -> dict:
+def answer(score: float, face: dict, others: list) -> dict:
     points = max(0, min(100, round(score * 100)))
-    found = says(points, scale)
+    found = says(points)
     return {"score": points, "says": found, "why": "" if found == "same" else doubt(face, others)}
 
 
@@ -259,7 +257,7 @@ def as_photo(before: list, after: list) -> dict | None:
         if a not in done and b in free:
             done.add(a)
             free.remove(b)
-            pairs.append(answer(score, "photo", after[b], [before[a]]))
+            pairs.append(answer(score, after[b], [before[a]]))
     return min(pairs, key=lambda pair: pair["score"]) if pairs else None
 
 
@@ -272,7 +270,7 @@ def as_person(references: list[list], after: list) -> dict | None:
     together = np.sum([face["numbers"] for face in clear], 0)
     together /= np.linalg.norm(together)
     score, face = max(((float(together @ face["numbers"]), face) for face in after), key=lambda pair: pair[0])
-    return answer(score, "person", face, known)
+    return answer(score, face, known)
 
 
 def alike(picture, references: list[Path]) -> dict:

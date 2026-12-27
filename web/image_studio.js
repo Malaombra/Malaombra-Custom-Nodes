@@ -234,6 +234,19 @@ const TEMPLATES = {
   },
   character: (node) => offerTemplate(node, () => templateOf("character", 1, sent("character").some((item) => roleOf(item) === "photo") ? 1 : 0)),
 };
+const MOST = 100;
+/** How many pictures the button of a flow makes, one after the other. */
+const batchOf = (maker) => Math.max(1, Math.min(MOST, Math.round(Number(maker && value(maker, "batch")) || 1)));
+/** A character sheet writes in `batch` how many pictures it has, and after it your number comes back. It is free to change. */
+function followSheet(node) {
+  if (!widget(node, "batch")) return;
+  const sheet = sheetOf(node), group = sheet?.group || "", kept = (node.properties ||= {}), before = kept.malaombraBatchFor || "";
+  if (group === before) return;
+  if (!before) kept.malaombraBatch = batchOf(node);
+  kept.malaombraBatchFor = group;
+  const next = sheet ? sheet.views.length : kept.malaombraBatch || 1;
+  queueMicrotask(() => { setValue(node, "batch", next); resultOf("edit")?.studioRefresh?.(); }); // not in the middle of a drawing
+}
 /** Which fields of a flow act now. The others are grey, or not shown at all. */
 const RULES = {
   generate(node) {
@@ -244,6 +257,7 @@ const RULES = {
   edit(node) {
     TEMPLATES.edit(node);
     fillPrompt(node);
+    followSheet(node);
     sampling(node, "edit");
     const { off, hidden } = making(node), h3 = { turbo: true, negative: true, steps: true, cfg: true, sampler_name: true, scheduler: true }, bare = { negative_prompt: true, negative_strength: true };
     if (sheetOf(node)) return { off: { ...off, ...h3, size: off.size || value(node, "shape") === "automatic", denoise: true, base: true }, hidden: bare };
@@ -306,7 +320,8 @@ function use(event, flow, items = []) {
   const end = resultOf(flow);
   if (!end) throw new Error("This flow is not in the workflow");
   if (items.length) feeds[flow] = items.map((item) => item.id);
-  if (event?.ctrlKey || event?.metaKey) return begin(flow, items);
+  // a character sheet starts only from its card, where the character is chosen
+  if ((event?.ctrlKey || event?.metaKey) && !(flow === "edit" && sheetOf(owner(flow, "task")))) return begin(flow, items);
   wake(end);
   end.studioSay("");
   visit(end);
@@ -318,12 +333,13 @@ let beginning = Promise.resolve();
 const ROLES = { photo: "photo to do again", pose: "pose", outfit: "outfit", place: "place" };
 const roles = {}; // picture -> its role, while the page is open
 const roleOf = (item) => roles[item.id] || "photo";
-/** CHARACTER makes one picture for each photo or pose, and for each variation, one after the other. The other flows make one. */
+/** The button of a flow: `batch` pictures, one after the other. CHARACTER makes them for each photo or pose. */
 function begin(flow, items = []) {
-  if (flow !== "character") return start(flow, items);
-  const times = Math.max(1, value(owner(flow, "variations") || {}, "variations") || 1), alone = (item) => ["photo", "pose"].includes(roleOf(item));
+  const times = batchOf(owner(flow, "batch")), more = (pictures) => Array.from({ length: times }, (_, turn) => ({ pictures, turn }));
+  if (flow !== "character") return times > 1 ? series(flow, items, more(items)) : start(flow, items);
+  const alone = (item) => ["photo", "pose"].includes(roleOf(item));
   const shared = items.filter((item) => !alone(item)), each = items.filter(alone);
-  return series(flow, items, (each.length ? each.map((item) => [item, ...shared]) : [shared]).flatMap((pictures) => Array.from({ length: times }, (_, turn) => ({ pictures, turn }))));
+  return series(flow, items, (each.length ? each.map((item) => [item, ...shared]) : [shared]).flatMap(more));
 }
 /** A character sheet: one picture for each view, and more tries of it. The server skips the tries that are not needed any more. */
 function beginSheet(sheet, name, views, tries) {
@@ -849,15 +865,16 @@ function outcome(flow, items) {
   }
   const maker = ["generate", "edit", "character"].includes(flow) && owner(flow, "size");
   if (!maker) return "";
+  const times = batchOf(maker), many = times > 1 && `${times} pictures`;
   if (flow === "character") {
-    const each = items.filter((one) => ["photo", "pose"].includes(roleOf(one))), automatic = value(maker, "shape") === "automatic", count = Math.max(1, each.length) * (value(maker, "variations") || 1);
+    const each = items.filter((one) => ["photo", "pose"].includes(roleOf(one))), automatic = value(maker, "shape") === "automatic", count = Math.max(1, each.length) * times;
     const size = !automatic || !each.length ? pixels(maker, automatic ? "3:4 portrait" : value(maker, "shape")) : each.length === 1 && roleOf(each[0]) === "photo" ? [each[0].width, each[0].height] : null;
     return [`${character().name}: ${count} ${count > 1 ? "pictures" : "picture"}`, size ? `${size.join(" × ")} px` : each.length > 1 ? "each with the shape of its picture" : "the shape of the pose", MODELS[modelOf(flow)]].filter(Boolean).join(" · ");
   }
-  if (flow === "generate") return [`${pixels(maker).join(" × ")} px`, MODELS[modelOf("generate")]].filter(Boolean).join(" · ");
+  if (flow === "generate") return [many, `${pixels(maker).join(" × ")} px`, MODELS[modelOf("generate")]].filter(Boolean).join(" · ");
   if (sheetOf(maker)) return [`${edited(maker, items).join(" × ")} px each`, MODELS[editor()]].filter(Boolean).join(" · ");
   const size = edited(maker, items), like = !editShape(maker), sheet = !like && value(maker, "shape") === "automatic";
-  return [size && `${size.join(" × ")} px`, like && (items.length > 1 ? `as picture ${Math.max(0, baseAt(items)) + 1}` : "as the picture"), maskOf(items) && "only inside the mask", sheet && "shape of the preset",
+  return [many, size && `${size.join(" × ")} px`, like && (items.length > 1 ? `as picture ${Math.max(0, baseAt(items)) + 1}` : "as the picture"), maskOf(items) && "only inside the mask", sheet && "shape of the preset",
     like && size && !maskOf(items) && Math.max(...size) > 2048 && "made at 2048, then enlarged", MODELS[editor()]].filter(Boolean).join(" · ");
 }
 
@@ -947,7 +964,7 @@ function setupResult(node) {
     make.textContent = FLOWS[flow];
     make.disabled = Boolean(stop);
     make.hidden = Boolean(sheet);
-    card.refresh({ sheet, stop });
+    card.refresh({ sheet, stop, batch: maker && widget(maker, "batch") ? batchOf(maker) : MOST });
     back.textContent = home() === SHEET ? "Character sheet" : "↩ Image Studio";
     back.title = home() === SHEET ? "Goes to the pictures of the character" : "Goes back to the carousels";
     result.textContent = stop ? text : outcome(flow, items);

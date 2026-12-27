@@ -632,7 +632,7 @@ class Nodes(unittest.TestCase):
         images = self.character_node()
         sheet, photo = {"face": [70, 71, 72, 73, 74], "body": [80, 81, 82]}, torch.zeros(1, 1000, 800, 3)
         make = lambda pictures=None, prompt="", clothes=character.OF_PHOTO, shape="automatic", denoise=0.9, who=sheet: images.CharacterPhoto.execute(
-            who, prompt, clothes, 1, shape, "1536 px", 1024, 1344, denoise, pictures).result
+            who, prompt, clothes, shape, "1536 px", 1024, 1344, denoise, pictures).result
         widths = lambda given: [picture.shape[2] for picture in given]
         text, width, height, given, base, back, denoise = make([photo])
         self.assertTrue(text.startswith("The person in <Picture 1>, <Picture 2>, <Picture 3> and <Picture 4> is <Subject 1>."))
@@ -655,7 +655,7 @@ class Nodes(unittest.TestCase):
         images = self.character_node()
         wide, tall = torch.zeros(1, 1000, 3000, 3), torch.zeros(1, 1500, 1000, 3)
         make = lambda roles, clothes=character.OF_CHARACTER, prompt="": images.CharacterPhoto.execute(
-            {"face": [70], "body": [80]}, prompt, clothes, 1, "automatic", "1536 px", 1024, 1344, 0.5, images.Chosen([tall if role in ("pose", "photo") else wide for role in roles], roles=roles)).result
+            {"face": [70], "body": [80]}, prompt, clothes, "automatic", "1536 px", 1024, 1344, 0.5, images.Chosen([tall if role in ("pose", "photo") else wide for role in roles], roles=roles)).result
         text, width, height, given, base, back, denoise = make(["place", "outfit", "pose"])
         self.assertEqual((width, height, base, back, denoise), (1024, 1536, [], {}, 1.0))  # the shape of the pose
         self.assertEqual([picture.shape[2] for picture in given], [70, 1000, 3000, 3000])  # an outfit wins over the clothes of the sheet: only its head goes in
@@ -683,7 +683,7 @@ class Nodes(unittest.TestCase):
         images = self.character_node()
         images.library.open_picture = lambda path: path
         faces.missing = lambda: ""
-        given = lambda clothes, who: len(images.CharacterPhoto.execute(who, "x", clothes, 1, "automatic", "1536 px", 1024, 1344, 1.0).result[3])
+        given = lambda clothes, who: len(images.CharacterPhoto.execute(who, "x", clothes, "automatic", "1536 px", 1024, 1344, 1.0).result[3])
         self.assertEqual(given(character.OF_PHOTO, {"face": [body, back]}), 1)
         self.assertEqual(given(character.OF_PHOTO, {"face": [back, back]}), 2)  # no face at all: the pictures as they are
         self.assertEqual(given(character.OF_CHARACTER, {"face": [body, back], "body": [back]}), 2)
@@ -710,8 +710,11 @@ class Nodes(unittest.TestCase):
             self.assertEqual((sheet.text.count("<view>"), sheet.text.count("<pictures>"), sheet.width % 32, sheet.height % 32), (1, 1, 0, 0))
             self.assertTrue(all(re.fullmatch(r"[a-z -]+", view) for view in sheet.views))  # they are names of files
             self.assertEqual(images.TASK_SHEETS[preset]["views"], list(sheet.views))
+        batch = images.Batch.define_schema().inputs[0]
+        self.assertTrue(all(batch.min <= len(sheet.views) <= batch.max for sheet in character.SHEETS.values()))  # a sheet writes its number there
         panel = (ROOT / "web" / "people.js").read_text("utf-8"), (ROOT / "web" / "image_studio.js").read_text("utf-8")
         self.assertIn(f"const GROUPS = {json.dumps(list(character.SHEETS))};", panel[0])
+        self.assertIn(f"const MOST = {batch.max};", panel[1])
         self.assertEqual(set(re.findall(r"(\w+): \"", re.search(r"const ROLES = \{(.+)\};", panel[1])[1])), set(character.ROLES))
         chosen = images.Chosen([0, 0], {"group": "body", "view": "back"})
         make = lambda prompt="", task="character sheet: body", pictures=chosen: images.EditInstructions.execute(task, prompt, "2", pictures).result
@@ -1305,11 +1308,12 @@ class People(Shelf):
 
     def test_the_best_try_of_a_view_stays(self):
         people.create("Anna")
-        sheet, scores = {"character": "Anna", "group": "face", "view": "front", "run": "a"}, iter((40, 55, 50, 70))
-        faces.alike = lambda picture, references: {"score": next(scores), "says": "close"}
+        sheet, scores = {"character": "Anna", "group": "face", "view": "front", "run": "a"}, iter((40, 55, 50, 75))
+        faces.alike = lambda picture, references: {"score": next(scores), "says": "same"}  # as the numbers were judged until December 2026
         kept = lambda **more: people.store_view(self.image(0.5), {**sheet, **more}, {"seed": 1}, [])
         self.assertEqual([kept()[1] for _ in range(3)], [True, True, False])
         self.assertEqual((people.note(people.find("Anna", "face", "front.png"))["score"], people.settled(sheet), self.bin), (55, False, []))
+        self.assertEqual([one["says"] for one in people.listing()["characters"][0]["face"]], ["close"])
         about, stays = kept(run="b")  # another series takes its place, and the old one can be taken back
         self.assertEqual((stays, about["view"], self.bin, people.settled({**sheet, "run": "b"}), people.settled(sheet)), (True, "front", ["front.png"], True, False))
         body = {**sheet, "group": "body"}  # too small to say how much it looks like the person: one try

@@ -18,7 +18,6 @@ from .character import SHEETS
 HOME = "Characters"
 SHEET, DATASET, NEW = tuple(SHEETS), "dataset", "new"
 GROUPS = (*SHEET, DATASET, NEW)
-ENOUGH = 60  # a face this much alike is not made again
 _RESERVED = re.compile(r"(con|prn|aux|nul|com\d|lpt\d)(\..*)?", re.IGNORECASE)  # names that Windows keeps for itself
 
 
@@ -83,8 +82,8 @@ def listing(stamp: str = "") -> dict:
 
 
     def shown(group, items):
-        # a copy of a view says inside that it was one: only its place in the sheet counts
-        return [{**about, "filename": path.name, "version": f"{stat.st_mtime_ns:x}", "view": path.stem if is_view(group, path) else None}
+        # a copy of a view says inside that it was one: only its place in the sheet counts. The number is judged as today, not as when it was made
+        return [{**about, **({"says": faces.says(about["score"])} if about.get("score") is not None else {}), "filename": path.name, "version": f"{stat.st_mtime_ns:x}", "view": path.stem if is_view(group, path) else None}
                 for path, stat in items if (about := gallery.about(path, stat))]
 
     return {"stamp": now, "characters": [{"name": name, **{group: shown(group, items) for group, items in groups.items()}} for name, groups in found]}
@@ -198,7 +197,7 @@ def note(path: Path) -> dict:
 def settled(sheet: dict) -> bool:
     """Whether a view of this series already came out well: then another try is not needed."""
     made = note(place(sheet["character"], sheet["group"]) / f"{sheet['view']}.png")
-    return made.get("run") == sheet["run"] and ("score" not in made or made["score"] >= ENOUGH)
+    return made.get("run") == sheet["run"] and ("score" not in made or made["score"] >= faces.SAME)
 
 
 def store_view(image, sheet: dict, about: dict, references: list[Path]) -> tuple[dict, bool]:

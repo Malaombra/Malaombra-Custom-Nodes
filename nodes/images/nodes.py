@@ -307,6 +307,22 @@ class PresetFiles(io.ComfyNode):
         return io.NodeOutput("character", character_loras) if task in person.PRESETS else io.NodeOutput("edit", loras)
 
 
+class Batch(io.ComfyNode):
+    """Only a field: the button of the flow reads it and starts the flow that many times, so no other step runs again when it changes."""
+
+    @classmethod
+    def define_schema(cls):
+        return io.Schema(
+            node_id="MalaombraBatch", display_name="How Many Pictures", category=STEPS,
+            description="How many pictures the button of the flow makes, one after the other. The Run button of ComfyUI always makes one.",
+            inputs=[io.Int.Input("batch", default=1, min=1, max=100, tooltip="How many pictures the button makes, one after the other, each with its own seed. In CHARACTER: for each photo or pose. A character sheet writes here how many pictures it has; with less it makes only the first ones")],
+            outputs=[io.Int.Output(display_name="batch")])
+
+    @classmethod
+    def execute(cls, batch) -> io.NodeOutput:
+        return io.NodeOutput(batch)
+
+
 class ApplyLoras(io.ComfyNode):
     @classmethod
     def define_schema(cls):
@@ -555,7 +571,6 @@ class CharacterPhoto(io.ComfyNode):
                 Pictures.Input("pictures", optional=True, tooltip="The photo to do again, or what gives the pose, the outfit and the place. Without them the photo is new"),
                 io.String.Input("prompt", multiline=True, default="", tooltip="With a photo: only what is different, or nothing. Without a photo: what the new one shows"),
                 io.Combo.Input("clothes", options=person.CLOTHES, default=person.OF_PHOTO, tooltip="Whose clothes the person wears. An outfit picture always wins. Only with those of the character its whole body goes in: otherwise only the head is taken from the sheet"),
-                io.Int.Input("variations", default=1, min=1, max=20, tooltip="How many pictures for each photo, every one with its own seed. The button makes them one after the other"),
                 io.Combo.Input("shape", options=[AUTO, *SHAPES, CUSTOM], default=AUTO, tooltip="Automatic: exactly the size of the photo, or the shape of the pose picture. Without them it is 3:4 portrait"),
                 io.Combo.Input("size", options=SIZES, default="1536 px", tooltip="Pixels of the long side, when the size is not that of the photo"),
                 io.Int.Input("width", default=1024, min=256, max=4096, step=16, tooltip="Only with the shape 'width × height'"),
@@ -566,7 +581,7 @@ class CharacterPhoto(io.ComfyNode):
                      Pictures.Output(display_name="photo"), WayBack.Output(display_name="way back"), io.Float.Output(display_name="denoise")])
 
     @classmethod
-    def execute(cls, character, prompt, clothes, variations, shape, size, width, height, denoise, pictures=None) -> io.NodeOutput:
+    def execute(cls, character, prompt, clothes, shape, size, width, height, denoise, pictures=None) -> io.NodeOutput:
         pictures = pictures or []
         roles = getattr(pictures, "roles", None) or [person.PHOTO] * len(pictures)
         if len(set(roles)) < len(pictures):
@@ -982,6 +997,6 @@ class StudioResult(io.ComfyNode):
 
 
 NODE_CLASS_MAPPINGS = {node.define_schema().node_id: node for node in (
-    ImageStudio, StudioInput, StudioResult, LoadModel, LoadText, LoadVae, LoadTools, QwenTurboFile, IsModel, PresetFiles, ApplyLoras, EditInstructions, PictureSize, EditSize, InsideMask, PutBack,
+    ImageStudio, StudioInput, StudioResult, LoadModel, LoadText, LoadVae, LoadTools, QwenTurboFile, IsModel, PresetFiles, Batch, ApplyLoras, EditInstructions, PictureSize, EditSize, InsideMask, PutBack,
     SplitPictures, ReferenceBoard, PlainBackground, EnlargeSize, ResizePicture, RtxEnlarge, LoadSeedvr, FreeMemory, ChooseMethod, ChooseEditor, ReadForH3, FaceCloseUp, CharacterSheet, CharacterPhoto)}
 NODE_DISPLAY_NAME_MAPPINGS = {name: node.define_schema().display_name for name, node in NODE_CLASS_MAPPINGS.items()}

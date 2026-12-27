@@ -43,16 +43,16 @@ export function sheetCard(node, { start, say }) {
   let last = {};
   const pick = (name) => { kept().malaombraPerson = name; naming = false; asking = null; if (name) choose(name); };
 
-  /** `stop` says that no picture goes in EDIT. */
-  function refresh({ sheet, stop } = {}) {
-    last = { sheet, stop };
+  /** `stop` says that no picture goes in EDIT, `batch` is how many pictures may be made now. */
+  function refresh({ sheet, stop, batch } = {}) {
+    last = { sheet, stop, batch };
     box.hidden = !sheet;
     if (!sheet) return;
     if (!personOf(kept().malaombraPerson) && people.renamed[kept().malaombraPerson]) kept().malaombraPerson = people.renamed[kept().malaombraPerson];
     const person = personOf(kept().malaombraPerson), name = person?.name || "", tries = kept().malaombraTries || TRIES;
     if (asking && asking.group !== sheet.group) asking = null; // another preset was chosen meanwhile
     const now = person && underway.get(keyOf({ character: name, group: sheet.group }));
-    const key = JSON.stringify([sheet.group, stop, people.stamp, people.ready, name, tries, asking, naming, now && pictures(now)]);
+    const key = JSON.stringify([sheet.group, stop, batch, people.stamp, people.ready, name, tries, asking, naming, now && pictures(now)]);
     if (key === painted || box.contains(document.activeElement) && ["INPUT", "SELECT"].includes(document.activeElement.tagName)) return;
     painted = key;
     const { group, views } = sheet, there = viewsOf(name, group), missing = views.filter((view) => !there.includes(view));
@@ -78,10 +78,10 @@ export function sheetCard(node, { start, say }) {
       el("p", { className: "mlb-warning", textContent: `${name} already has ${there.length} ${group} picture${there.length > 1 ? "s" : ""}. ${there.length > 1 ? "They go" : "It goes"} to the Recycle Bin, and ${asking.wanted.length > 1 ? `${asking.wanted.length} new ones take their place` : "a new one takes its place"}.` }),
       button("Replace", replace(asking.wanted), { main: true, off }), button("Cancel", () => { asking = null; }));
     else {
-      const first = [views[0]], some = there.length > 0 && missing.length > 0;
-      if (some) rows.push(button(`Make the ${missing.length} missing`, () => run(missing), { main: true, off, title: missing.join(", ") }));
-      rows.push(button(some ? "Make all again" : `Make the ${views.length} pictures`, again(views), { main: !some, off, title: views.join(", ") }),
-        button(there.length ? `Only the first again: ${views[0]}` : `Only the first: ${views[0]}`, again(first), { off, title: "To see if you like it, before the others" }));
+      const some = there.length > 0 && missing.length > 0, few = batch < views.length, wanted = views.slice(0, batch), absent = missing.slice(0, batch);
+      if (some) rows.push(button(absent.length < missing.length ? `Make ${absent.length} of the ${missing.length} missing` : `Make the ${missing.length} missing`, () => run(absent), { main: true, off, title: absent.join(", ") }));
+      if (batch > 1) rows.push(button(few ? `Make the first ${batch}${some ? " again" : ""}` : some ? "Make all again" : `Make the ${views.length} pictures`, again(wanted), { main: !some, off, title: wanted.join(", ") }));
+      rows.push(button(there.length ? `Only the first again: ${views[0]}` : `Only the first: ${views[0]}`, again([views[0]]), { main: batch === 1 && !some, off, title: "To see if you like it, before the others" }));
     }
     box.replaceChildren(...rows);
   }
