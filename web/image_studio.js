@@ -204,7 +204,10 @@ function settle(node, flow) {
   kept.malaombraSamplingFor = model;
   queueMicrotask(() => SAMPLING.forEach((name, at) => setValue(node, name, next[at]))); // not in the middle of a drawing
 }
-/** The two switches and the settings of a flow. H3 Image has its own. */
+const each = (names, answer) => Object.fromEntries(names.map((name) => [name, answer]));
+/** What H3 Image has no use for, so its fields are not shown: it is made for six steps, without turbo and without a negative prompt. */
+const SWITCHES = ["turbo", "negative", ...SAMPLING];
+/** The two switches and the settings of a flow. H3 Image leaves them as they are, for the model that comes back. */
 function sampling(node, flow) {
   if (modelOf(flow) === "h3_image") return;
   oneSwitch(node);
@@ -215,7 +218,7 @@ function making(node) {
   const negative = value(node, "negative"), custom = value(node, "shape") === "width × height";
   // a workflow from before 2026-12-27 has one cfg for both
   return { off: { turbo: false, negative: false, steps: false, cfg: negative && Boolean(widget(node, "negative_strength")), sampler_name: false, scheduler: false, width: !custom, height: !custom, size: custom },
-    hidden: { negative_prompt: !negative, negative_strength: !negative } };
+    hidden: { ...each(SWITCHES, false), negative_prompt: !negative, negative_strength: !negative } };
 }
 /** The button that writes a template in the prompt, for the model of that flow. With a preset the template is the text of the preset. */
 const TEMPLATES = {
@@ -259,15 +262,13 @@ const RULES = {
     fillPrompt(node);
     followSheet(node);
     sampling(node, "edit");
-    const { off, hidden } = making(node), h3 = { turbo: true, negative: true, steps: true, cfg: true, sampler_name: true, scheduler: true }, bare = { negative_prompt: true, negative_strength: true };
-    if (sheetOf(node)) return { off: { ...off, ...h3, size: off.size || value(node, "shape") === "automatic", denoise: true, base: true }, hidden: bare };
+    const { off, hidden } = making(node), bare = each([...SWITCHES, "negative_prompt", "negative_strength"], true);
+    if (sheetOf(node)) return { off: { ...off, size: off.size || value(node, "shape") === "automatic", denoise: true, base: true }, hidden: bare };
     off.size ||= !editShape(node);
     // only an edit of the base picture can start from it: `EditSize` in nodes/images/nodes.py
     off.denoise = Boolean(editShape(node)) || entering > 1 && !/^\d/.test(value(node, "base"));
     off.base = entering < 2 || (presetOf(node) !== "none" && Boolean(editShape(node)));
-    // H3 Image has its own six steps, and reads no negative prompt
-    if (withH3()) return { off: { ...off, ...h3 }, hidden: bare };
-    return { off, hidden };
+    return { off, hidden: withH3() ? bare : hidden };
   },
   upscale(node) {
     const creative = String(value(node, "method")).startsWith("creative");
