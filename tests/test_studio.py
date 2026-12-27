@@ -6,6 +6,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import sys
 import tempfile
 import time
@@ -564,6 +565,13 @@ class Nodes(unittest.TestCase):
         panel = (ROOT / "web" / "image_studio.js").read_text("utf-8")
         for family in models.EDIT_FILES["edit_model"]:
             self.assertIn(f"{family}: ", panel)
+
+    def test_the_templates_of_the_prompt_hold_nothing_that_comfyui_would_read(self):
+        written = re.findall(r"^const [A-Z]+ = `([^`]+)`", (ROOT / "web" / "template.js").read_text("utf-8"), re.MULTILINE)
+        self.assertEqual(len(written), 3)
+        for text in written:
+            self.assertIsNone(re.search(r"[{}()|\\]|//|/\*", text), text)  # choices, weights and comments
+            self.assertTrue(all(line.count("[") == line.count("]") > 0 for line in text.splitlines()), text)
 
     def test_a_model_added_by_the_user_is_known_by_its_layers(self):
         with tempfile.TemporaryDirectory() as folder:

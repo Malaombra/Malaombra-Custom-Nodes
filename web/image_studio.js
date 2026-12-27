@@ -5,6 +5,7 @@ import { folder, pictureGrid, readFolder, smallUrl } from "./image_folder.js";
 import { centres, setupSheet } from "./join_sheet.js";
 import { maskSheet, openMask } from "./mask.js";
 import { editor } from "./models.js";
+import { offerTemplate, template } from "./template.js";
 
 const JOINER = "MalaombraReferenceBoard", STUDIO = "MalaombraImageStudio", INPUT = "MalaombraStudioInput", RESULT = "MalaombraStudioResult", SLOTS = "MalaombraSceneReferences";
 const FLOWS = { generate: "Generate", edit: "Edit", join: "Join", upscale: "Enlarge", background: "Background" };
@@ -188,14 +189,24 @@ function making(node) {
   return { off: { turbo: false, negative: false, steps: false, cfg: negative && Boolean(widget(node, "negative_strength")), sampler_name: false, scheduler: false, width: !custom, height: !custom, size: custom },
     hidden: { negative_prompt: !negative, negative_strength: !negative } };
 }
+/** The button that writes a template in the prompt. With a preset the template is the text of the preset. */
+const TEMPLATES = {
+  generate: (node) => offerTemplate(node, template.generate),
+  edit: (node) => offerTemplate(node, () => {
+    const { items } = going("edit");
+    return presets[value(node, "task")] || template.edit(items.length > 1 ? items.findIndex((item, at) => at !== baseAt(items)) + 1 : 0);
+  }),
+};
 /** Which fields of a flow act now. The others are grey, or not shown at all. */
 const RULES = {
   generate(node) {
+    TEMPLATES.generate(node);
     oneSwitch(node);
     settle(node, "generate");
     return making(node);
   },
   edit(node) {
+    TEMPLATES.edit(node);
     fillPrompt(node);
     if (!withH3()) {
       oneSwitch(node);
@@ -779,6 +790,7 @@ function setupResult(node) {
   node.studioRefresh = () => {
     const flow = flowOf(), maker = RULES[flow] && owner(flow, RULED[flow]), { items, text, stop } = going(flow);
     if (maker) govern(maker, RULES[flow]);
+    if (maker) TEMPLATES[flow]?.(maker);
     if (flow === "edit" && maker) fillPrompt(maker);
     make.textContent = FLOWS[flow];
     make.disabled = Boolean(stop);
