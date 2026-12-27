@@ -79,6 +79,8 @@ PRESET_START = 40  # letters: a prompt that begins like a preset still is that p
 MOST_PICTURES = 6
 NO_BASE = "none: a new picture"
 BASES = [*(str(number) for number in range(1, MOST_PICTURES + 1)), NO_BASE]
+DENOISE_HELP = ("How much of the base picture is made again. 1: all of it, as the prompt asks. Lower: the result starts from the picture and stays "
+                "closer to it. It counts when the result has the size of the base picture")
 BASE_HELP = ("With several pictures: the number of the one to edit. The result has its size, and the model is told to change that one and to take "
              "from the others only what you ask")
 
@@ -325,16 +327,17 @@ class EditSize(io.ComfyNode):
                 io.Combo.Input("size", options=SIZES, default="1536 px", tooltip="Pixels of the long side, when the size is not that of the base picture"),
                 io.Int.Input("width", default=1344, min=256, max=4096, step=16, tooltip="Only with the shape 'width × height'"),
                 io.Int.Input("height", default=768, min=256, max=4096, step=16, tooltip="Only with the shape 'width × height'"),
-                io.Mask.Input("mask", optional=True, tooltip="Of the base picture: only this part changes. It counts without a preset and with the automatic shape")],
+                io.Mask.Input("mask", optional=True, tooltip="Of the base picture: only this part changes. It counts without a preset and with the automatic shape"),
+                io.Float.Input("denoise", default=1.0, min=0.05, max=1.0, step=0.01, optional=True, tooltip=DENOISE_HELP)],
             outputs=[io.Int.Output(display_name="width"), io.Int.Output(display_name="height"), Pictures.Output(display_name="pictures"),
-                     io.Mask.Output(display_name="mask"), WayBack.Output(display_name="way back")])
+                     io.Mask.Output(display_name="mask"), WayBack.Output(display_name="way back"), io.Float.Output(display_name="denoise")])
 
     @classmethod
-    def execute(cls, pictures, task, base, shape, size, width, height, mask=None) -> io.NodeOutput:
+    def execute(cls, pictures, task, base, shape, size, width, height, mask=None, denoise=1.0) -> io.NodeOutput:
         base = base_of(len(pictures), base)
         pictures = [pictures[place] for place in order_of(len(pictures), base)]
         if shape != AUTO or task in TASK_SHAPES:
-            return io.NodeOutput(*picture_size(TASK_SHAPES[task] if shape == AUTO else shape, size, width, height), pictures, None, {})
+            return io.NodeOutput(*picture_size(TASK_SHAPES[task] if shape == AUTO else shape, size, width, height), pictures, None, {}, 1.0)
         picture = pictures[0]
         painted, box = area.over(mask if task == FREE and base is not None else None, picture)
         if not box:
@@ -342,26 +345,29 @@ class EditSize(io.ComfyNode):
             work = work_size(*exact)
             if base is not None:
                 pictures[0] = resize(picture, *work)
-            return io.NodeOutput(*work, pictures, None, {"size": exact})
+            return io.NodeOutput(*work, pictures, None, {"size": exact}, 1.0 if base is None else denoise)
         work = work_size(box[2] - box[0], box[3] - box[1])
         pictures[0], inside = area.cut(picture, painted, box, *work)
-        return io.NodeOutput(*work, pictures, inside, {"picture": picture, "mask": painted, "box": box})
+        return io.NodeOutput(*work, pictures, inside, {"picture": picture, "mask": painted, "box": box}, denoise)
 
 
 class InsideMask(io.ComfyNode):
     @classmethod
     def define_schema(cls):
         return io.Schema(
-            node_id="MalaombraInsideMask", display_name="Only Inside the Mask", category=STEPS,
-            description="With a mask the model starts from the picture and changes only that part, so it follows what is around. Without a mask it starts from nothing.",
-            inputs=[io.Latent.Input("latent"), io.Vae.Input("vae"), Pictures.Input("pictures"), io.Mask.Input("mask", optional=True)],
+            node_id="MalaombraInsideMask", display_name="Where the Edit Starts", category=STEPS,
+            description="With a mask the model starts from the picture and changes only that part, so it follows what is around. "
+                        "With less denoise it starts from the picture too. Otherwise it starts from nothing.",
+            inputs=[io.Latent.Input("latent"), io.Vae.Input("vae"), Pictures.Input("pictures"), io.Mask.Input("mask", optional=True),
+                    io.Float.Input("denoise", default=1.0, min=0.0, max=1.0, step=0.01, optional=True, tooltip="From 'Size of the Edit'")],
             outputs=[io.Latent.Output(display_name="latent")])
 
     @classmethod
-    def execute(cls, latent, vae, pictures, mask=None) -> io.NodeOutput:
-        if mask is None:
+    def execute(cls, latent, vae, pictures, mask=None, denoise=1.0) -> io.NodeOutput:
+        if mask is None and denoise >= 1:
             return io.NodeOutput(latent)
-        return io.NodeOutput({"samples": vae.encode(pictures[0][..., :3]), "noise_mask": mask[:, None]})
+        inside = {} if mask is None else {"noise_mask": mask[:, None]}
+        return io.NodeOutput({"samples": vae.encode(pictures[0][..., :3]), **inside})
 
 
 class PutBack(io.ComfyNode):

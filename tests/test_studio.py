@@ -377,7 +377,7 @@ class Nodes(unittest.TestCase):
     def test_an_edit_has_the_size_of_its_base_picture(self):
         images = load_nodes("images")
         tall, wide, tiny = torch.zeros(1, 1350, 1080, 3), torch.zeros(1, 1044, 4030, 3), torch.zeros(1, 90, 64, 3)
-        edit = lambda given, base="1", task="none", shape=images.AUTO: images.EditSize.execute(given, task, base, shape, "1536 px", 640, 480).result
+        edit = lambda given, base="1", task="none", shape=images.AUTO: images.EditSize.execute(given, task, base, shape, "1536 px", 640, 480).result[:5]
         size = lambda *given, **more: (*edit(*given, **more)[:2], edit(*given, **more)[4])
         self.assertEqual(size([tall]), (1088, 1344, {"size": (1080, 1350)}))
         self.assertEqual(size([tall, wide], "2"), (2048, 544, {"size": (4030, 1044)}))
@@ -421,7 +421,7 @@ class Nodes(unittest.TestCase):
             self.assertRegex(text, rf"^{task.replace(' ', '_')}: start with <image1> as the base image, .* from <image2>")
             with self.assertRaisesRegex(ValueError, "needs two pictures"):
                 images.EditInstructions.execute(task, "", "1", two[:1])
-            width, height, seen, _, back = images.EditSize.execute(two, task, "2", images.AUTO, "1536 px", 640, 480).result
+            width, height, seen, _, back = images.EditSize.execute(two, task, "2", images.AUTO, "1536 px", 640, 480).result[:5]
             self.assertEqual((back["size"], seen[0].shape[1:3], seen[1].shape), ((1280, 640), (height, width), two[0].shape))
 
     def test_an_edit_inside_a_mask(self):
@@ -437,7 +437,7 @@ class Nodes(unittest.TestCase):
             self.assertIsNone(images.StudioInput.execute(given, "edit", text).result[1])
         self.assertIsNone(images.StudioInput.execute(given, "join", json.dumps({"picture": 1, "strokes": strokes})).result[1])
 
-        edit = lambda mask, task="none", base="2", shape=images.AUTO: images.EditSize.execute(given, task, base, shape, "1536 px", 640, 480, mask).result
+        edit = lambda mask, task="none", base="2", shape=images.AUTO: images.EditSize.execute(given, task, base, shape, "1536 px", 640, 480, mask).result[:5]
         width, height, seen, inside, back = edit(mask)
         left, top, right, bottom = back["box"]
         self.assertTrue(left < 315 and right > 585 and top < 495 and bottom > 585 and right - left < 900 and bottom - top < 1200)
@@ -470,8 +470,24 @@ class Nodes(unittest.TestCase):
         images = load_nodes("images")
         vae = types.SimpleNamespace(encode=lambda picture: picture.mean(-1))
         self.assertEqual(images.InsideMask.execute("empty", vae, [0]).result, ("empty",))
-        [latent] = images.InsideMask.execute("empty", vae, [torch.ones(1, 64, 32, 4), 0], torch.ones(1, 64, 32)).result
+        given = [torch.ones(1, 64, 32, 4), 0]
+        [latent] = images.InsideMask.execute("empty", vae, given, torch.ones(1, 64, 32)).result
         self.assertEqual((latent["samples"].shape, latent["noise_mask"].shape), ((1, 64, 32), (1, 1, 64, 32)))
+        # less denoise needs something to start from, with a mask or without
+        self.assertEqual(images.InsideMask.execute("empty", vae, given, None, 1.0).result, ("empty",))
+        self.assertEqual(list(images.InsideMask.execute("empty", vae, given, None, 0.9).result[0]), ["samples"])
+        self.assertEqual(list(images.InsideMask.execute("empty", vae, given, torch.ones(1, 64, 32), 0.5).result[0]), ["samples", "noise_mask"])
+
+    def test_less_denoise_counts_only_for_an_edit_of_the_base_picture(self):
+        images = load_nodes("images")
+        two = [torch.zeros(1, 1024, 768, 3), torch.zeros(1, 640, 1280, 3)]
+        mask = torch.zeros(1, 1024, 768)
+        mask[:, 200:300, 200:300] = 1
+        denoise = lambda task="none", base="1", shape=images.AUTO, mask=None: images.EditSize.execute(two, task, base, shape, "1536 px", 640, 480, mask, 0.6).result[5]
+        self.assertEqual((denoise(), denoise(base="2"), denoise("body swap"), denoise(mask=mask)), (0.6, 0.6, 0.6, 0.6))
+        # these begin a new picture: starting from noise that is not complete would leave them grey
+        self.assertEqual((denoise("character sheet"), denoise(base=images.NO_BASE), denoise(shape="1:1 square"), denoise(shape=images.CUSTOM)), (1, 1, 1, 1))
+        self.assertEqual(images.EditSize.execute(two, "none", "1", images.AUTO, "1536 px", 640, 480).result[5], 1)
 
     def test_the_piece_around_a_mask(self):
         area = importlib.import_module("malaombra_pack.malaombra.area")

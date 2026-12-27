@@ -203,6 +203,8 @@ const RULES = {
     }
     const { off, hidden } = making(node);
     off.size ||= !editShape(node);
+    // only an edit of the base picture can start from it: `EditSize` in nodes/images/nodes.py
+    off.denoise = Boolean(editShape(node)) || entering > 1 && !/^\d/.test(value(node, "base"));
     off.base = entering < 2 || (presetOf(node) !== "none" && Boolean(editShape(node)));
     // H3 Image has its own six steps, and reads no negative prompt
     if (withH3()) return { off: { ...off, turbo: true, negative: true, steps: true, cfg: true, sampler_name: true, scheduler: true }, hidden: { negative_prompt: true, negative_strength: true } };
