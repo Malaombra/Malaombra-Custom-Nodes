@@ -15,7 +15,8 @@ from comfy_execution.graph_utils import ExecutionBlocker
 
 from .malaombra import area, library, shelf, takes
 from .malaombra.bridge import run_node
-from .malaombra.models import EDIT_FILES, apply_loras
+from .malaombra import loras as lora_files
+from .malaombra.models import FILES, LORAS, apply_loras
 from .malaombra.pictures import SHAPES, board, canvas, crop_square, head_box, parse_colour, place, plain, resize, subject_box
 
 Models = io.Custom("MALAOMBRA_MODELS")
@@ -169,8 +170,8 @@ def on_plain(image, mask, colour, margin: float, crop: bool):
     return result, mask
 
 
-def family_input():
-    return io.Combo.Input("family", options=["generate", "edit"], default="generate", tooltip="The flow whose files are opened. They are chosen in the model nodes")
+def family_input(default="generate"):
+    return io.Combo.Input("family", options=["generate", "edit"], default=default, tooltip="The flow whose files are opened. They are chosen in the model nodes")
 
 
 class LoadModel(io.ComfyNode):
@@ -183,7 +184,7 @@ class LoadModel(io.ComfyNode):
 
     @classmethod
     def execute(cls, models, family) -> io.NodeOutput:
-        return io.NodeOutput(models.diffusion(models.flow_family(family)))
+        return io.NodeOutput(models.diffusion(family))
 
 
 class LoadText(io.ComfyNode):
@@ -196,7 +197,7 @@ class LoadText(io.ComfyNode):
 
     @classmethod
     def execute(cls, models, family) -> io.NodeOutput:
-        return io.NodeOutput(models.text(models.flow_family(family)))
+        return io.NodeOutput(models.text(family))
 
 
 class LoadVae(io.ComfyNode):
@@ -209,7 +210,7 @@ class LoadVae(io.ComfyNode):
 
     @classmethod
     def execute(cls, models, family) -> io.NodeOutput:
-        return io.NodeOutput(models.vae(models.flow_family(family)))
+        return io.NodeOutput(models.vae(family))
 
 
 class LoadTools(io.ComfyNode):
@@ -229,16 +230,32 @@ class QwenTurboFile(io.ComfyNode):
     @classmethod
     def define_schema(cls):
         return io.Schema(
-            node_id="MalaombraQwenTurboFile", display_name="Turbo LoRA of the Edits", category=STEPS,
-            description="The name of the turbo LoRA chosen in 'Turbo and Tools', for the turbo sampler.",
-            inputs=[Models.Input("models")], outputs=[io.String.Output(display_name="turbo_lora")])
+            node_id="MalaombraQwenTurboFile", display_name="Turbo LoRA of the Flow", category=STEPS,
+            description="Whether turbo needs a LoRA with the model chosen for this flow, and which one 'Turbo and Tools' has. Only Qwen Image needs it.",
+            inputs=[Models.Input("models"), family_input("edit")], outputs=[io.String.Output(display_name="turbo_lora"), io.Boolean.Output(display_name="needed")])
 
     @classmethod
-    def execute(cls, models) -> io.NodeOutput:
+    def execute(cls, models, family="edit") -> io.NodeOutput:
+        if models.flow_family(family) != "qwen":
+            return io.NodeOutput("", False)
         name = models.files.get("qwen_turbo")
         if not name or name == "none":
-            raise ValueError("No turbo LoRA is chosen for the edits: switch turbo off, or choose its file in 'Turbo and Tools'")
-        return io.NodeOutput(name)
+            raise ValueError("No turbo LoRA is chosen for Qwen Image: switch turbo off, or choose its file in 'Turbo and Tools'")
+        return io.NodeOutput(name, True)
+
+
+class IsModel(io.ComfyNode):
+    @classmethod
+    def define_schema(cls):
+        return io.Schema(
+            node_id="MalaombraIsModel", display_name="Is It This Model?", category=STEPS,
+            description="Says whether a flow works now with this model, for the steps that only one model needs.",
+            inputs=[Models.Input("models"), family_input(), io.Combo.Input("model", options=["krea", "qwen", "h3_image"], default="krea")],
+            outputs=[io.Boolean.Output(display_name="yes")])
+
+    @classmethod
+    def execute(cls, models, family, model) -> io.NodeOutput:
+        return io.NodeOutput(models.flow_family(family) == model)
 
 
 class ApplyLoras(io.ComfyNode):
@@ -247,10 +264,14 @@ class ApplyLoras(io.ComfyNode):
         return io.Schema(
             node_id="MalaombraApplyLoras", display_name="Apply LoRA List", category=STEPS,
             description="Adds the LoRAs of a LoRA List to a model, in order. An empty list changes nothing.",
-            inputs=[io.Model.Input("model"), Loras.Input("loras", optional=True)], outputs=[io.Model.Output(display_name="model")])
+            inputs=[io.Model.Input("model"), Loras.Input("loras", optional=True),
+                    Models.Input("models", optional=True, tooltip="With it, a LoRA made for another model is refused"), family_input()],
+            outputs=[io.Model.Output(display_name="model")])
 
     @classmethod
-    def execute(cls, model, loras=None) -> io.NodeOutput:
+    def execute(cls, model, loras=None, models=None, family="generate") -> io.NodeOutput:
+        if models is not None:
+            lora_files.check([name for name, _ in loras or []], [LORAS[models.flow_family(family)]])
         return io.NodeOutput(apply_loras(model, loras))
 
 
@@ -676,7 +697,7 @@ class ChooseMethod(OneBranch):
 
 class ChooseEditor(OneBranch):
     NAME, TITLE, ABOUT = "MalaombraEditModel", "Model of the Edit", "Only the branch of the model chosen in 'Main Models' runs."
-    BRANCHES = tuple(EDIT_FILES["edit_model"])
+    BRANCHES = tuple(FILES["edit_model"])
 
     @classmethod
     def choice(cls):
@@ -766,6 +787,6 @@ class StudioResult(io.ComfyNode):
 
 
 NODE_CLASS_MAPPINGS = {node.define_schema().node_id: node for node in (
-    ImageStudio, StudioInput, StudioResult, LoadModel, LoadText, LoadVae, LoadTools, QwenTurboFile, ApplyLoras, EditInstructions, PictureSize, EditSize, InsideMask, PutBack,
+    ImageStudio, StudioInput, StudioResult, LoadModel, LoadText, LoadVae, LoadTools, QwenTurboFile, IsModel, ApplyLoras, EditInstructions, PictureSize, EditSize, InsideMask, PutBack,
     SplitPictures, ReferenceBoard, PlainBackground, EnlargeSize, ResizePicture, RtxEnlarge, LoadSeedvr, FreeMemory, ChooseMethod, ChooseEditor, ReadForH3, FaceCloseUp)}
 NODE_DISPLAY_NAME_MAPPINGS = {name: node.define_schema().display_name for name, node in NODE_CLASS_MAPPINGS.items()}

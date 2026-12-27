@@ -1,27 +1,31 @@
 /**
  * The nodes that choose the model files. Every row has a button that opens the folder of its file, and the lists are read
- * again when a file was added. The model of EDIT is chosen once, in Main Models: its text encoder and its VAE follow.
+ * again when a file was added. The models of GENERATE and EDIT are chosen once, in Main Models: text encoder and VAE follow.
  */
 import { app } from "../../scripts/app.js";
 import { ask, find, setValue, value, widget } from "./common.js";
 
-const MAIN = "MalaombraStudioModels", FOLLOWERS = { edit_text: "MalaombraStudioTextEncoders", edit_vae: "MalaombraStudioVaes" };
+const MAIN = "MalaombraStudioModels", FIELD = { generate: "krea_model", edit: "edit_model" };
+const FOLLOWERS = { krea_text: ["generate", "MalaombraStudioTextEncoders"], krea_vae: ["generate", "MalaombraStudioVaes"],
+  edit_text: ["edit", "MalaombraStudioTextEncoders"], edit_vae: ["edit", "MalaombraStudioVaes"] };
+const LORAS = { krea: "krea", qwen: "qwen", h3_image: "h3" }; // model -> the model of its LoRAs, as in malaombra/models.py
 const kinds = {}; // field -> { file: its model }, as malaombra/models.py read them
 
 const kindOf = (field, file) => kinds[field]?.[file];
-/** The model that EDIT uses now: "qwen", "h3_image", or nothing when no file is chosen. */
-export const editor = () => { const main = find(MAIN); return main && kindOf("edit_model", value(main, "edit_model")); };
+/** The model that a flow uses now: "krea", "qwen", "h3_image", or nothing when no file is chosen. */
+export const modelOf = (flow) => { const main = find(MAIN); return main && kindOf(FIELD[flow], value(main, FIELD[flow])); };
+/** The model that the LoRAs of a flow have to be for, or nothing when nobody can tell. */
+export const loraModel = (flow) => flow === "video" ? "h3" : LORAS[modelOf(flow)] || "";
 
 function follow() {
-  const kind = editor();
-  for (const [field, type] of Object.entries(FOLLOWERS)) {
-    const node = find(type), item = node && widget(node, field), now = item && kindOf(field, item.value);
+  for (const [field, [flow, type]] of Object.entries(FOLLOWERS)) {
+    const kind = modelOf(flow), node = find(type), item = node && widget(node, field), now = item && kindOf(field, item.value);
     if (!kind || !item || now === kind) continue;
-    const last = (node.properties ||= {}).malaombraEdit ||= {}; // the file that each model had, for when it comes back
+    const last = (node.properties ||= {})[flow === "edit" ? "malaombraEdit" : "malaombraGenerate"] ||= {}; // the file that each model had, for when it comes back
     if (now) last[now] = item.value;
     const listed = item.options?.values, files = (typeof listed === "function" ? listed() : listed || []).filter((file) => kindOf(field, file) === kind);
-    // the first time, H3 Image takes the text encoder already chosen for the video
-    const next = [last[kind], value(node, "h3_text"), files[0]].find((file) => files.includes(file));
+    // the first time it takes the file that another flow already has for this model
+    const next = [last[kind], ...(node.widgets || []).map((other) => other.value), files[0]].find((file) => files.includes(file));
     if (next) setValue(node, field, next);
   }
 }
@@ -94,8 +98,16 @@ app.registerExtension({
     if (nodeData.name !== MAIN) return;
     const created = nodeType.prototype.onNodeCreated;
     nodeType.prototype.onNodeCreated = function () {
-      const result = created?.apply(this, arguments), item = widget(this, "edit_model"), chosen = item?.callback;
-      if (item) item.callback = function () { const answer = chosen?.apply(this, arguments); follow(); return answer; };
+      const result = created?.apply(this, arguments);
+      for (const field of Object.values(FIELD)) {
+        const item = widget(this, field), chosen = item?.callback;
+        if (item) item.callback = function () {
+          const answer = chosen?.apply(this, arguments);
+          follow();
+          for (const node of app.graph?._nodes || []) if (node.type === "MalaombraStudioLoras") node.studioRefresh?.();
+          return answer;
+        };
+      }
       return result;
     };
   },

@@ -4,7 +4,7 @@ import { ask, el, find, govern, groupOf, overCanvas, panel, setValue, stepTitle,
 import { folder, pictureGrid, readFolder, smallUrl } from "./image_folder.js";
 import { centres, setupSheet } from "./join_sheet.js";
 import { maskSheet, openMask } from "./mask.js";
-import { editor } from "./models.js";
+import { modelOf } from "./models.js";
 import { offerTemplate, template } from "./template.js";
 
 const JOINER = "MalaombraReferenceBoard", STUDIO = "MalaombraImageStudio", INPUT = "MalaombraStudioInput", RESULT = "MalaombraStudioResult", SLOTS = "MalaombraSceneReferences";
@@ -54,8 +54,8 @@ function pixels(maker, shape = value(maker, "shape")) {
   const [a, b] = [Number(ratio[1]), Number(ratio[2])], short = Math.max(256, near16(long * Math.min(a, b) / Math.max(a, b)));
   return a >= b ? [long, short] : [short, long];
 }
-const EDITORS = { qwen: "Qwen Image", h3_image: "H3 Image" };
-const withH3 = () => editor() === "h3_image";
+const MODELS = { krea: "Krea 2", qwen: "Qwen Image", h3_image: "H3 Image" };
+const withH3 = () => modelOf("edit") === "h3_image";
 /** The preset that still counts: once its text is replaced it is an edit like the others, as in nodes/images/nodes.py. */
 function presetOf(maker) {
   const task = value(maker, "task"), text = (value(maker, "prompt") || "").trim();
@@ -172,15 +172,35 @@ function oneSwitch(node) {
 }
 /** The settings of the sampler: what turbo wants, and what a flow starts from without it. */
 const SAMPLING = ["steps", "cfg", "sampler_name", "scheduler"];
-const TURBO = { generate: [4, 1, "euler", "beta"], edit: [6, 1, "euler", "simple"] }, SLOW = { generate: [12, 1, "euler", "beta"], edit: [30, 1, "euler", "simple"] };
-/** Turning turbo on writes its settings in the fields, turning it off brings back yours. After that they are free to change. */
+const TURBO = { krea: [4, 1, "euler", "beta"], qwen: [6, 1, "euler", "simple"] }, SLOW = { krea: [12, 1, "euler", "beta"], qwen: [30, 1, "euler", "simple"] };
+const FIRST = { generate: "krea", edit: "qwen" }; // the model of the settings saved before a flow had more than one
+/**
+ * Turning turbo on writes its settings in the fields, turning it off brings back yours. After that they are free to change.
+ * Another main model brings its own settings, and those of the one before come back with it.
+ */
 function settle(node, flow) {
-  const turbo = Boolean(value(node, "turbo")), kept = (node.properties ||= {});
-  if (node.studioTurning || turbo === Boolean(kept.malaombraWithTurbo)) return;
+  const turbo = Boolean(value(node, "turbo")), kept = (node.properties ||= {}), before = kept.malaombraSamplingFor || FIRST[flow], model = TURBO[modelOf(flow)] ? modelOf(flow) : before;
+  const now = () => SAMPLING.map((name) => value(node, name)), changed = model !== before;
+  if (node.studioTurning || turbo === Boolean(kept.malaombraWithTurbo) && !changed) return;
+  let next;
+  if (changed) {
+    const all = kept.malaombraSamplings ||= {}, back = all[model];
+    all[before] = { turbo: Boolean(kept.malaombraWithTurbo), now: now(), own: kept.malaombraSampling };
+    kept.malaombraSampling = back?.own;
+    next = back?.turbo === turbo ? back.now : turbo ? TURBO[model] : back?.own || SLOW[model];
+  } else {
+    if (turbo) kept.malaombraSampling = now();
+    next = turbo ? TURBO[model] : kept.malaombraSampling || SLOW[model];
+  }
   kept.malaombraWithTurbo = turbo;
-  if (turbo) kept.malaombraSampling = SAMPLING.map((name) => value(node, name));
-  const next = turbo ? TURBO[flow] : kept.malaombraSampling || SLOW[flow];
+  kept.malaombraSamplingFor = model;
   queueMicrotask(() => SAMPLING.forEach((name, at) => setValue(node, name, next[at]))); // not in the middle of a drawing
+}
+/** The two switches and the settings of a flow. H3 Image has its own. */
+function sampling(node, flow) {
+  if (modelOf(flow) === "h3_image") return;
+  oneSwitch(node);
+  settle(node, flow);
 }
 /** What GENERATE and EDIT have in common. */
 function making(node) {
@@ -201,17 +221,13 @@ const TEMPLATES = {
 const RULES = {
   generate(node) {
     TEMPLATES.generate(node);
-    oneSwitch(node);
-    settle(node, "generate");
+    sampling(node, "generate");
     return making(node);
   },
   edit(node) {
     TEMPLATES.edit(node);
     fillPrompt(node);
-    if (!withH3()) {
-      oneSwitch(node);
-      settle(node, "edit");
-    }
+    sampling(node, "edit");
     const { off, hidden } = making(node);
     off.size ||= !editShape(node);
     // only an edit of the base picture can start from it: `EditSize` in nodes/images/nodes.py
@@ -281,6 +297,10 @@ function start(flow, items = []) {
     if (larger && !size) return report(flow, `This picture is already ${value(larger, "up_to").split(" ")[0]}: there is nothing to enlarge`);
     if (items.length) feeds[flow] = items.map((item) => item.id);
     const maker = ["generate", "edit"].includes(flow) && owner(flow, "seed");
+    if (maker) for (let turn = 0; turn < 2; turn++) { // the main model may have changed a moment ago; first the switches move, then the settings
+      sampling(maker, flow);
+      await null;
+    }
     if (maker && freshSeed(end)) setValue(maker, "seed", Math.floor(Math.random() * 0xffffffff));
     const steps = [...(items.length === 1 && items[0].steps || []), MADE[flow] + (flow === "edit" && withH3() ? " with H3 Image" : "")];
     const about = { note: steps.join(" → "), steps };
@@ -714,10 +734,10 @@ function outcome(flow, items) {
   }
   const maker = ["generate", "edit"].includes(flow) && owner(flow, "size");
   if (!maker) return "";
-  if (flow === "generate") return `${pixels(maker).join(" × ")} px`;
+  if (flow === "generate") return [`${pixels(maker).join(" × ")} px`, MODELS[modelOf("generate")]].filter(Boolean).join(" · ");
   const size = edited(maker, items), like = !editShape(maker), sheet = !like && value(maker, "shape") === "automatic";
   return [size && `${size.join(" × ")} px`, like && (items.length > 1 ? `as picture ${Math.max(0, baseAt(items)) + 1}` : "as the picture"), maskOf(items) && "only inside the mask", sheet && "shape of the preset",
-    like && size && !maskOf(items) && Math.max(...size) > 2048 && "made at 2048, then enlarged", EDITORS[editor()]].filter(Boolean).join(" · ");
+    like && size && !maskOf(items) && Math.max(...size) > 2048 && "made at 2048, then enlarged", MODELS[modelOf("edit")]].filter(Boolean).join(" · ");
 }
 
 /** The left end of a flow: the pictures that go in. */
@@ -791,7 +811,9 @@ function setupResult(node) {
     const flow = flowOf(), maker = RULES[flow] && owner(flow, RULED[flow]), { items, text, stop } = going(flow);
     if (maker) govern(maker, RULES[flow]);
     if (maker) TEMPLATES[flow]?.(maker);
+    // also when the maker is out of the view, and so its rules are not read
     if (flow === "edit" && maker) fillPrompt(maker);
+    if (maker && widget(maker, "turbo")) sampling(maker, flow);
     make.textContent = FLOWS[flow];
     make.disabled = Boolean(stop);
     result.textContent = stop ? text : outcome(flow, items);

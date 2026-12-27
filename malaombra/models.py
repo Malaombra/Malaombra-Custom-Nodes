@@ -18,25 +18,32 @@ from .bridge import run_node
 _STORES: "weakref.WeakSet[ModelStore]" = weakref.WeakSet()
 _OPEN = weakref.WeakValueDictionary()  # a file that is still open somewhere is not read twice
 
-FAMILIES = {
-    "krea": {"unet": "krea_model", "clip": "krea_text", "vae": "krea_vae", "clip_type": "krea2"},
-    "qwen": {"unet": "edit_model", "clip": "edit_text", "vae": "edit_vae", "clip_type": "qwen_image"},
-    "h3_image": {"unet": "edit_model", "clip": "edit_text", "vae": "edit_vae", "clip_type": "minimax"},
-    "h3": {"clip": "h3_text", "vae": "h3_video_vae", "clip_type": "minimax"},
+# flow -> the fields of its files. For the pictures the main model says the family, and the other files have to follow it.
+FLOWS = {
+    "generate": {"unet": "krea_model", "clip": "krea_text", "vae": "krea_vae"},
+    "edit": {"unet": "edit_model", "clip": "edit_text", "vae": "edit_vae"},
+    "h3": {"clip": "h3_text", "vae": "h3_video_vae"},
 }
+CLIP_TYPES = {"krea": "krea2", "qwen": "qwen_image", "h3_image": "minimax", "h3": "minimax"}
+LORAS = {"krea": "krea", "qwen": "qwen", "h3_image": "h3", "h3": "h3"}  # family -> the family of its LoRAs, in loras.py
 
 
 # The folders of ComfyUI that the model nodes read, and that their folder buttons may open.
 FOLDERS = ("diffusion_models", "text_encoders", "vae", "loras", "latent_upscale_models", "background_removal")
 
-# EDIT works with two models, and the file chosen says which. The layers of a main model tell it, whatever the name of the
-# file: family -> layers it has, layers it has not. They are the ones that ComfyUI looks for.
+# GENERATE and EDIT work with two models each, and the file chosen says which. The layers of a main model tell it, whatever
+# the name of the file: family -> layers it has, layers it has not. They are the ones that ComfyUI looks for.
 _LAYERS = {
+    "krea": ({"txtfusion.projector.weight"}, set()),
     "qwen": ({"txt_in.text_norm.weight", "modulation.1.weight", "transformer_blocks.0.attn.norm_q.weight", "img_in.weight", "proj_out.weight"}, set()),
     "h3_image": ({"video_patch_proj.weight", "condition_proj.weight"}, {"audio_patch_proj.weight"})}
 # For the other files, and for a main model that cannot be read: field -> family -> what the names of its files contain.
-_EDITORS = {"qwen": r"qwen.?image.?2[._-]?1(?!\d)", "h3_image": r"h3.?image"}
-EDIT_FILES = {"edit_model": _EDITORS, "edit_text": {"qwen": r"qwen3.?vl.?8b", "h3_image": r"minimax.?h3"}, "edit_vae": _EDITORS}
+_QWEN, _QWEN_TEXT = r"qwen.?image.?2[._-]?1(?!\d)", r"qwen3.?vl.?8b"
+_EDITORS = {"qwen": _QWEN, "h3_image": r"h3.?image"}
+FILES = {
+    "krea_model": {"krea": r"krea.?2", "qwen": _QWEN}, "krea_text": {"krea": r"qwen3.?vl.?4b", "qwen": _QWEN_TEXT},
+    "krea_vae": {"krea": r"qwen.?image.?vae", "qwen": _QWEN},
+    "edit_model": _EDITORS, "edit_text": {"qwen": _QWEN_TEXT, "h3_image": r"minimax.?h3"}, "edit_vae": _EDITORS}
 
 
 def _made_for(layers: dict) -> str:
@@ -44,18 +51,18 @@ def _made_for(layers: dict) -> str:
     return next((family for family, (has, has_not) in _LAYERS.items() if has <= names and not has_not & names), "")
 
 
-def edit_family(field: str, name: str | None) -> str | None:
-    """The model of EDIT that a file belongs to, or None. The fields offer only the files that have one."""
-    if field == "edit_model" and name:
+def file_family(field: str, name: str | None) -> str | None:
+    """The model that a file of GENERATE or EDIT belongs to, or None. The fields offer only the files that have one."""
+    if field in ("krea_model", "edit_model") and name:
         import folder_paths
 
         path = folder_paths.get_full_path("diffusion_models", name)
         try:
             if path and (family := loras.read(Path(path), _made_for)):
-                return family
+                return family if family in FILES[field] else None
         except OSError:
             pass  # it is being copied now: the name is all there is
-    return next((family for family, words in EDIT_FILES[field].items() if re.search(words, name or "", re.IGNORECASE)), None)
+    return next((family for family, words in FILES[field].items() if re.search(words, name or "", re.IGNORECASE)), None)
 
 
 def place(kind: str, name: str | None = None) -> tuple[Path, Path | None]:
@@ -96,15 +103,16 @@ class ModelStore:
         return dict(sorted(self.files.items()))
 
     def flow_family(self, flow: str) -> str:
-        """The family that a flow of the pictures uses. For EDIT the main model decides it."""
-        if flow != "edit":
-            return "krea"
-        family = edit_family("edit_model", self.files.get("edit_model"))
+        """The family that a flow uses: for the pictures the main model decides it."""
+        fields = FLOWS[flow]
+        if "unet" not in fields:
+            return flow
+        family = file_family(fields["unet"], self.files.get(fields["unet"]))
         if family is None:
-            raise ValueError("Choose the model of EDIT in 'Main Models', field 'Edit'")
-        for field, kind in (("edit_text", "text encoder"), ("edit_vae", "VAE")):
-            if edit_family(field, self.files.get(field)) != family:
-                raise ValueError(f"The {kind} chosen for 'Edit' does not go with its main model: choose the one of the same model")
+            raise ValueError(f"Choose the model of {flow.upper()} in 'Main Models', field '{flow.capitalize()}'")
+        for part, kind in (("clip", "text encoder"), ("vae", "VAE")):
+            if file_family(fields[part], self.files.get(fields[part])) != family:
+                raise ValueError(f"The {kind} chosen for '{flow.capitalize()}' does not go with its main model: choose the one of the same model")
         return family
 
     def make_room(self, family: str):
@@ -138,26 +146,30 @@ class ModelStore:
             raise ValueError(f"No file is chosen for '{field}': look in the model nodes")
         return name
 
-    def diffusion(self, family: str, field: str | None = None):
-        self.make_room(family)
-        field = field or FAMILIES[family]["unet"]
-        for slot in [slot for slot in self.loaded if slot.startswith("unet:") and slot != f"unet:{field}"]:
-            del self.loaded[slot]  # the other H3 model weighs 21 GB
-            self.loaded.pop("patched", None)
+    def _only(self, kind: str, name: str, build):
+        """One file of a kind at a time: another H3 model weighs 21 GB. The same file in two flows is opened once."""
+        for slot in [slot for slot in self.loaded if slot.startswith(f"{kind}:") and slot != f"{kind}:{name}"]:
+            del self.loaded[slot]
+            if kind == "unet":
+                self.loaded.pop("patched", None)
             gc.collect()
-        return self._once(f"unet:{field}", lambda: run_node(
-            "UNETLoader", unet_name=self._file(field), weight_dtype="default")[0])
+        return self._once(f"{kind}:{name}", build)
 
-    def text(self, family: str):
-        self.make_room(family)
-        spec = FAMILIES[family]
-        return self._once(f"clip:{family}", lambda: run_node(
-            "CLIPLoader", clip_name=self._file(spec["clip"]), type=spec["clip_type"])[0])
+    def diffusion(self, flow: str, field: str | None = None):
+        self.make_room(self.flow_family(flow))
+        name = self._file(field or FLOWS[flow]["unet"])
+        return self._only("unet", name, lambda: run_node("UNETLoader", unet_name=name, weight_dtype="default")[0])
 
-    def vae(self, family: str, field: str | None = None):
+    def text(self, flow: str):
+        family = self.flow_family(flow)
         self.make_room(family)
-        field = field or FAMILIES[family]["vae"]
-        return self._once(f"vae:{field}", lambda: run_node("VAELoader", vae_name=self._file(field))[0])
+        name = self._file(FLOWS[flow]["clip"])
+        return self._only("clip", name, lambda: run_node("CLIPLoader", clip_name=name, type=CLIP_TYPES[family])[0])
+
+    def vae(self, flow: str, field: str | None = None):
+        self.make_room(self.flow_family(flow))
+        name = self._file(field or FLOWS[flow]["vae"])
+        return self._once(f"vae:{name}", lambda: run_node("VAELoader", vae_name=name)[0])
 
     def latent_upscaler(self):
         return self._once("upscaler", lambda: run_node(

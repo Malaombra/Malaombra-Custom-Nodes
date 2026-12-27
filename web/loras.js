@@ -1,8 +1,10 @@
 /** The LoRA List: its rows, and the files that are dropped on it. */
 import { ask, el, panel, setValue, value } from "./common.js";
+import { loraModel } from "./models.js";
 
 const LIMIT = 64 * 1024 * 1024; // of the list of layers, that is at the beginning of the file
-let installed = null; // { files: [{ name, family }], models: { stage: name } }
+const FIRST = { generate: "krea", edit: "qwen", video: "h3" }; // the model of the lists made before each model had its own
+let installed = null; // { files: [{ name, family }], models: { family: name } }
 const readFiles = () => installed ||= ask("loras").catch((error) => { installed = null; throw error; });
 const isTurbo = (name) => /turbo/i.test(name);
 const short = (name) => name.split(/[\\/]/).pop().replace(/\.safetensors$/, "");
@@ -18,27 +20,40 @@ async function beginning(file) {
 }
 
 export function setupLoras(node) {
-  const list = el("div", { className: "mlb-rows" }), state = el("div", { className: "mlb-state" });
+  const list = el("div", { className: "mlb-rows" }), state = el("div", { className: "mlb-state" }), whose = el("span", { className: "mlb-about" });
   let painted = null, busy = false;
-  const stage = () => value(node, "stage") || "";
+  const stage = () => value(node, "stage") || "", model = () => loraModel(stage());
+  /** Every main model has a list of its own: when the model of the flow changes, its list comes back. */
+  const follow = () => {
+    const now = model(), kept = (node.properties ||= {}), before = kept.malaombraLorasFor || FIRST[stage()];
+    if (!now || kept.malaombraLorasFor === now) return;
+    kept.malaombraLorasFor = now;
+    if (!before || before === now) return;
+    const lists = kept.malaombraLoras ||= {};
+    lists[before] = value(node, "rows") || "[]";
+    tell("");
+    setValue(node, "rows", lists[now] || "[]");
+  };
   const read = () => { try { return JSON.parse(value(node, "rows") || "[]"); } catch { return []; } };
   const write = (rows) => { setValue(node, "rows", JSON.stringify(rows)); refresh(); };
   const tell = (text, kind = "") => { state.textContent = state.title = text; state.className = `mlb-state ${kind}`; };
   const attempt = (action) => async () => { try { await action(); } catch (error) { tell(error.message, "bad"); } };
-  const fits = (file, models) => !models[stage()] || !file.family || file.family === stage();
+  const fits = (file, models) => !models[model()] || !file.family || file.family === model();
 
   const refresh = async () => {
-    const text = `${stage()} ${value(node, "rows") || "[]"}`;
+    follow();
+    const text = `${stage()} ${model()} ${value(node, "rows") || "[]"}`;
     if (text === painted) return;
     painted = text;
     const rows = read();
     let files = [], models = {};
-    if (rows.length) try { ({ files, models } = await readFiles()); } catch (error) { painted = null; return tell(error.message, "bad"); }
+    try { ({ files, models } = await readFiles()); } catch (error) { painted = null; return tell(error.message, "bad"); }
     if (painted !== text) return; // changed again while the list was read
+    whose.textContent = models[model()] ? `for ${models[model()]}` : "";
     const usable = files.filter((file) => fits(file, models)).sort((a, b) => isTurbo(a.name) - isTurbo(b.name));
     list.replaceChildren(...(rows.length ? rows.map((row, index) => {
       const edit = (part) => write(rows.map((item, other) => other === index ? { ...item, ...part } : item));
-      const known = files.find((file) => file.name === row.name), wrong = known ? fits(known, models) ? "" : `not for ${models[stage()]}` : "not installed";
+      const known = files.find((file) => file.name === row.name), wrong = known ? fits(known, models) ? "" : `not for ${models[model()]}` : "not installed";
       const name = el("select", { title: wrong ? `${row.name}: ${wrong}` : row.name, on: { change: () => edit({ name: name.value }) } });
       name.append(...(wrong ? [el("option", { value: row.name, textContent: `${short(row.name)} (${wrong})`, selected: true })] : []),
         ...usable.map((file) => el("option", { value: file.name, title: file.name, textContent: short(file.name), selected: file.name === row.name })));
@@ -54,7 +69,7 @@ export function setupLoras(node) {
   const add = async () => {
     installed = null; // files copied meanwhile are found
     const { files, models } = await readFiles(), rows = read(), usable = files.filter((file) => fits(file, models) && !isTurbo(file.name));
-    if (!usable.length) return tell(`No LoRA${models[stage()] ? ` for ${models[stage()]}` : ""} is installed yet: drop a file here`);
+    if (!usable.length) return tell(`No LoRA${models[model()] ? ` for ${models[model()]}` : ""} is installed yet: drop a file here`);
     const next = usable.find((file) => !rows.some((row) => row.name === file.name));
     if (!next) return tell("Every installed LoRA is already in the list");
     tell("");
@@ -68,7 +83,7 @@ export function setupLoras(node) {
     try {
       for (const file of files) {
         try {
-          const title = file.name, where = query({ title, stage: stage() });
+          const title = file.name, where = query({ title, model: model() });
           tell(`Checking ${title}…`, "work");
           await ask(`loras/look?${where}`, await beginning(file));
           tell(`Copying ${title} · ${Math.max(1, Math.round(file.size / 1e6))} MB…`, "work");
@@ -86,7 +101,7 @@ export function setupLoras(node) {
 
   const box = el("div", { className: "mlb" }, list, state, el("div", { className: "mlb-bar" },
     el("button", { type: "button", className: "main", textContent: "+ Add a LoRA", on: { click: attempt(add) } }),
-    el("button", { type: "button", textContent: "Open folder", title: "The folder of the LoRAs of this list", on: { click: attempt(() => ask("loras/open", { stage: stage() })) } })));
+    el("button", { type: "button", textContent: "Open folder", title: "The folder of the LoRAs of this list", on: { click: attempt(() => ask("loras/open", { model: model() })) } }), whose));
   const carries = (event) => [...event.dataTransfer?.types || []].includes("Files");
   const over = (on) => box.classList.toggle("mlb-drop", on);
   box.addEventListener("dragover", (event) => { if (carries(event)) { event.preventDefault(); event.stopPropagation(); over(true); } });

@@ -539,8 +539,7 @@ class Nodes(unittest.TestCase):
             self.assertEqual(chosen.flow_family("edit"), family)
             self.assertEqual(images.ChooseEditor.check_lazy_status(models=chosen, **given), [family])
             self.assertEqual(images.ChooseEditor.execute(models=chosen, **{**given, family: 7}).result, (7,))
-            self.assertLessEqual({models.FAMILIES[family][part] for part in ("unet", "clip", "vae")}, set(files))
-        self.assertEqual(store({}).flow_family("generate"), "krea")
+            self.assertEqual(set(models.FLOWS["edit"].values()), set(files))
         with self.assertRaisesRegex(ValueError, "Choose the model of EDIT"):
             store({**qwen, "edit_model": "none"}).flow_family("edit")
         with self.assertRaisesRegex(ValueError, "text encoder chosen for 'Edit'"):
@@ -548,7 +547,35 @@ class Nodes(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "VAE chosen for 'Edit'"):
             store({**qwen, "edit_vae": h3_image["edit_vae"]}).flow_family("edit")
 
-    def test_the_edit_has_one_field_with_only_its_own_models(self):
+    def test_the_file_of_generate_says_which_model_runs(self):
+        images, store, opened = load_nodes("images"), models.ModelStore, []
+        krea = {"krea_model": "krea2_turbo_fp8.safetensors", "krea_text": "qwen3vl_4b_fp8.safetensors", "krea_vae": "qwen_image_vae.safetensors"}
+        edit = {"edit_model": "qwen_image_2.1_int8.safetensors", "edit_text": "qwen3vl_8b_int8.safetensors", "edit_vae": "qwen_image_2.1_vae.safetensors"}
+        qwen = dict(zip(krea, edit.values()))
+        for files, family in ((krea, "krea"), (qwen, "qwen")):
+            chosen = store({**files, "qwen_turbo": "turbo.safetensors"})
+            self.assertEqual(chosen.flow_family("generate"), family)
+            self.assertEqual([images.IsModel.execute(chosen, "generate", model).result[0] for model in ("krea", "qwen", "h3_image")], [family == "krea", family == "qwen", False])
+            self.assertEqual(images.QwenTurboFile.execute(chosen, "generate").result, ("turbo.safetensors", True) if family == "qwen" else ("", False))
+        with self.assertRaisesRegex(ValueError, "Choose the model of GENERATE"):
+            store({}).flow_family("generate")
+        with self.assertRaisesRegex(ValueError, "text encoder chosen for 'Generate'"):
+            store({**qwen, "krea_text": krea["krea_text"]}).flow_family("generate")
+        with self.assertRaisesRegex(ValueError, "No turbo LoRA is chosen for Qwen Image"):
+            images.QwenTurboFile.execute(store(qwen), "generate")
+        kept = models.run_node
+        self.addCleanup(setattr, models, "run_node", kept)
+        models.run_node = lambda node, **given: opened.append((node, *given.values())) or [type("Opened", (), {})()]
+        both = store({**qwen, **edit})
+        self.assertIs(both.diffusion("generate"), both.diffusion("edit"))  # the same file is opened once for the two flows
+        self.assertIs(both.text("generate"), both.text("edit"))
+        self.assertEqual([name for name, *_ in opened], ["UNETLoader", "CLIPLoader"])
+        self.assertEqual(opened[1][-1], "qwen_image")
+        both.files["krea_model"] = "qwen_image_2.1_other.safetensors"
+        both.diffusion("generate")
+        self.assertEqual([slot for slot in both.loaded if slot.startswith("unet:")], ["unet:qwen_image_2.1_other.safetensors"])
+
+    def test_generate_and_edit_have_one_field_with_only_their_own_models(self):
         studio, listed = load_nodes("studio"), folder_paths.get_filename_list
         files = ["krea2_turbo_fp8.safetensors", "minimax_h3_image_int8.safetensors", "minimax_h3_ref2va_int8.safetensors", "qwen_image_2.1_bf16.safetensors",
                  "qwen_image_2.1_int8.safetensors", "qwen_image_2512.safetensors", "qwen_image_edit_2509.safetensors"]
@@ -561,10 +588,13 @@ class Nodes(unittest.TestCase):
         self.assertEqual(fields["edit_model"].options, ["none", files[1], files[3], files[4]])
         self.assertEqual(fields["edit_model"].default, files[4])
         self.assertEqual(fields["edit_model"].extra_dict["malaombra_kinds"], {files[1]: "h3_image", files[3]: "qwen", files[4]: "qwen"})
-        self.assertEqual(fields["krea_model"].options, ["none", *files])
-        panel = (ROOT / "web" / "image_studio.js").read_text("utf-8")
-        for family in models.EDIT_FILES["edit_model"]:
-            self.assertIn(f"{family}: ", panel)
+        self.assertEqual(fields["krea_model"].options, ["none", files[0], files[3], files[4]])
+        self.assertEqual(fields["krea_model"].default, files[0])
+        panel, follower = ((ROOT / "web" / name).read_text("utf-8") for name in ("image_studio.js", "models.js"))
+        for family in models.CLIP_TYPES:
+            if family != "h3":
+                self.assertIn(f"{family}: ", panel)
+                self.assertIn(f'{family}: "{models.LORAS[family]}"', follower)
 
     def test_the_templates_of_the_prompt_hold_nothing_that_comfyui_would_read(self):
         written = re.findall(r"^const [A-Z]+ = `([^`]+)`", (ROOT / "web" / "template.js").read_text("utf-8"), re.MULTILINE)
@@ -589,7 +619,9 @@ class Nodes(unittest.TestCase):
             write("film.safetensors", h3_image | {"audio_patch_proj.weight"})
             write("something.safetensors", ["blocks.0.weight"])
             (here / "qwen_image_2.1_old.ckpt").write_bytes(b"not a list of layers")
-            family = lambda name: models.edit_family("edit_model", name)
+            write("text.safetensors", models._LAYERS["krea"][0])
+            self.assertEqual([models.file_family(field, "text.safetensors") for field in ("krea_model", "edit_model")], ["krea", None])
+            family = lambda name: models.file_family("edit_model", name)
             mine = str(Path("mine") / "My portraits.safetensors")
             self.assertEqual([family(name) for name in (mine, "pictures.safetensors", "film.safetensors", "something.safetensors", "qwen_image_2.1_old.ckpt", "gone.safetensors", None)],
                              ["qwen", "h3_image", None, None, "qwen", None, None])
@@ -909,9 +941,9 @@ class LoraFiles(unittest.TestCase):
 
     def test_the_model_is_read_from_the_layers(self):
         of = lambda *layers: loras.family(loras.parse(lora_file(*layers)))
-        self.assertEqual([of(KREA), of(QWEN), of(H3), of(OLD_QWEN)], ["generate", "edit", "video", loras.OTHER])
-        self.assertEqual(of(("transformer.transformer_blocks.3.attn.to_q", 6144, 6144), ("transformer.text_fusion.refiner_blocks.0.attn.to_q", 2560, 2560)), "generate")
-        self.assertEqual(of(("lora_unet_blocks_3_mlp_fc1", 5376, 28672)), "video")
+        self.assertEqual([of(KREA), of(QWEN), of(H3), of(OLD_QWEN)], ["krea", "qwen", "h3", loras.OTHER])
+        self.assertEqual(of(("transformer.transformer_blocks.3.attn.to_q", 6144, 6144), ("transformer.text_fusion.refiner_blocks.0.attn.to_q", 2560, 2560)), "krea")
+        self.assertEqual(of(("lora_unet_blocks_3_mlp_fc1", 5376, 28672)), "h3")
         self.assertEqual(of(("lora_unet_input_blocks_1_1_proj_in", 320, 320)), loras.OTHER)
         self.assertEqual(loras.family({"transformer_blocks.0.attn.to_q.lokr_w1": [8, 8]}), "")
         with self.assertRaisesRegex(ValueError, "not a LoRA"):
@@ -922,37 +954,45 @@ class LoraFiles(unittest.TestCase):
 
     def test_a_file_of_another_model_is_refused_before_and_after_the_copy(self):
         with self.assertRaisesRegex(ValueError, "made for Krea 2, and this list is for Qwen Image 2.1"):
-            loras.look(lora_file(KREA)[:-4], "edit")
+            loras.look(lora_file(KREA)[:-4], "qwen")
         with self.assertRaisesRegex(ValueError, "made for another model"):
-            self.add(lora_file(OLD_QWEN), "old.safetensors", "edit")
+            self.add(lora_file(OLD_QWEN), "old.safetensors", "qwen")
         self.assertEqual(self.names(), [])
-        self.assertEqual(loras.look(lora_file(OLD_QWEN), loras.ANY), loras.OTHER)
+        self.assertEqual(loras.look(lora_file(OLD_QWEN), ""), loras.OTHER)
 
     def test_a_new_file_goes_with_those_of_its_model(self):
         (self.root / "image/Qwen 2.1").mkdir(parents=True)
-        first = self.add(lora_file(QWEN), "../My: style.safetensors", "edit")
-        self.assertEqual((first["name"].replace("\\", "/"), first["family"], first["already"]), ("image/Qwen 2.1/My style.safetensors", "edit", False))
-        self.assertEqual(self.add(lora_file(QWEN), "other name.safetensors", "edit"), {**first, "already": True})
-        self.add(lora_file(QWEN, QWEN[:1] + (4096, 8)), "My style.safetensors", "edit")
-        self.add(lora_file(KREA), "k.safetensors", "generate")
-        self.add(lora_file(OLD_QWEN), "o.safetensors", loras.ANY)
+        first = self.add(lora_file(QWEN), "../My: style.safetensors", "qwen")
+        self.assertEqual((first["name"].replace("\\", "/"), first["family"], first["already"]), ("image/Qwen 2.1/My style.safetensors", "qwen", False))
+        self.assertEqual(self.add(lora_file(QWEN), "other name.safetensors", "qwen"), {**first, "already": True})
+        self.add(lora_file(QWEN, QWEN[:1] + (4096, 8)), "My style.safetensors", "qwen")
+        self.add(lora_file(KREA), "k.safetensors", "krea")
+        self.add(lora_file(OLD_QWEN), "o.safetensors", "")
         self.assertEqual(self.names(), ["Krea 2/k.safetensors", "image/Qwen 2.1/My style (2).safetensors", "image/Qwen 2.1/My style.safetensors", "o.safetensors"])
 
     def test_an_interrupted_copy_leaves_nothing(self):
         data = lora_file(KREA)
         with self.assertRaisesRegex(ValueError, "stopped before the end"):
-            self.add(data, "k.safetensors", "generate", len(data) + 9)
+            self.add(data, "k.safetensors", "krea", len(data) + 9)
         self.assertEqual(self.names(), [])
 
     def test_the_list_refuses_the_wrong_model_when_it_runs(self):
-        name = self.add(lora_file(KREA), "k.safetensors", "generate")["name"]
-        self.assertEqual(loras.listing(), [{"name": name, "family": "generate"}])
+        name = self.add(lora_file(KREA), "k.safetensors", "krea")["name"]
+        self.assertEqual(loras.listing(), [{"name": name, "family": "krea"}])
         node = load_nodes("studio").StudioLoras
         rows = lambda on: json.dumps([{"name": name, "strength": 0.5, "enabled": on}])
         self.assertEqual(node.execute(rows(True), "generate").result[0], [(name, 0.5)])
         self.assertEqual(node.execute(rows(False), "edit").result[0], [])
-        with self.assertRaisesRegex(ValueError, "does not work here"):
+        with self.assertRaisesRegex(ValueError, "does not work here.*Krea 2, and this list is for Qwen Image 2.1 or MiniMax H3"):
             node.execute(rows(True), "edit")
+        images, kept = load_nodes("images"), models.run_node
+        self.addCleanup(setattr, models, "run_node", kept)
+        models.run_node = lambda node, **given: [f"{given['model']}+{given['strength_model']}"]
+        self.assertEqual(images.ApplyLoras.execute("model", [(name, 0.5)]).result, ("model+0.5",))
+        chosen = types.SimpleNamespace(flow_family={"generate": "krea", "edit": "h3_image"}.get)
+        self.assertEqual(images.ApplyLoras.execute("model", [(name, 0.5)], chosen, "generate").result, ("model+0.5",))
+        with self.assertRaisesRegex(ValueError, "made for Krea 2, and this list is for MiniMax H3"):  # the model changed, the list did not
+            images.ApplyLoras.execute("model", [(name, 0.5)], chosen, "edit")
 
 
 class Library(unittest.TestCase):

@@ -8,7 +8,7 @@ from comfy_api.latest import InputImpl, io
 
 from .malaombra import cast as casting
 from .malaombra import h3, library, loras, takes
-from .malaombra.models import EDIT_FILES, ModelStore, edit_family
+from .malaombra.models import FILES, ModelStore, file_family
 from .malaombra.pictures import SHAPES
 
 Models = io.Custom("MALAOMBRA_MODELS")
@@ -20,21 +20,21 @@ CATEGORY = "Malaombra/Studio"
 
 # field, folder, words that pick the default, label, tooltip
 MAIN = [
-    ("krea_model", "diffusion_models", "krea2_turbo fp8", "Generate", "Pictures from text. The flow is made for a Krea 2 model"),
-    ("edit_model", "diffusion_models", "qwen_image_2.1 int8", "Edit", "Pictures from other pictures, with Qwen Image 2.1 or MiniMax H3 Image. Its text encoder and VAE follow by themselves"),
+    ("krea_model", "diffusion_models", "krea2_turbo fp8", "Generate", "Pictures from text, with Krea 2 or Qwen Image 2.1. Its text encoder, VAE, LoRAs and turbo follow by themselves"),
+    ("edit_model", "diffusion_models", "qwen_image_2.1 int8", "Edit", "Pictures from other pictures, with Qwen Image 2.1 or MiniMax H3 Image. Its text encoder, VAE, LoRAs and turbo follow by themselves"),
     ("h3_reference_model", "diffusion_models", "h3 ref2va", "Video from references", "Video from reference pictures, and character swap"),
     ("h3_frames_model", "diffusion_models", "h3 fl2va", "Video from frames", "Video from the first and the last frame")]
 TEXT = [
-    ("krea_text", "text_encoders", "qwen3vl_4b fp8", "Generate", "Reads the prompts of GENERATE: the text encoder of its main model"),
+    ("krea_text", "text_encoders", "qwen3vl_4b fp8", "Generate", "Reads the prompts of GENERATE. It follows the main model of Generate"),
     ("edit_text", "text_encoders", "qwen3vl_8b", "Edit", "Reads the prompts and pictures of EDIT. It follows the main model of Edit"),
     ("h3_text", "text_encoders", "minimax_h3 nvfp4", "Video", "Reads the prompts and pictures of the video")]
 VAES = [
-    ("krea_vae", "vae", "qwen_image_vae", "Generate", "Turns the work of GENERATE into a picture"),
+    ("krea_vae", "vae", "qwen_image_vae", "Generate", "Turns the work of GENERATE into a picture. It follows the main model of Generate"),
     ("edit_vae", "vae", "qwen_image_2.1_vae", "Edit", "Turns the work of EDIT into a picture. It follows the main model of Edit"),
     ("h3_video_vae", "vae", "h3_video_vae", "Video, frames", "Turns the work of the video model into frames"),
     ("h3_audio_vae", "vae", "h3_audio_vae", "Video, sound", "Turns the work of the video model into sound")]
 TOOLS = [
-    ("qwen_turbo", "loras", "qwen-image-2.1 turbo 6step", "Turbo of the edits", "LoRA of the turbo switch of the edits"),
+    ("qwen_turbo", "loras", "qwen-image-2.1 turbo 6step", "Turbo of Qwen Image", "LoRA of the turbo switch, wherever Qwen Image 2.1 works. Krea 2 Turbo needs none, H3 Image has its own six steps"),
     ("h3_reference_turbo", "loras", "h3_ref2v_turbo_8step", "Turbo of the video, references", "LoRA of the test takes made from references"),
     ("h3_frames_turbo", "loras", "h3_fl2v_turbo_8step", "Turbo of the video, frames", "LoRA of the test takes made from frames"),
     ("h3_latent_upscaler", "latent_upscale_models", "h3_latent_upscaler", "Upscaler of the final shots", "Enlarges the test take before the final shot"),
@@ -63,8 +63,8 @@ class ModelFiles(io.ComfyNode):
         inputs = [Models.Input("more", optional=True, tooltip="The model node before this one")]
         for field, folder, words, label, tooltip in cls.FIELDS:
             files, extra = folder_paths.get_filename_list(folder), {"malaombra_folder": folder}
-            if field in EDIT_FILES:  # only the models that EDIT has steps for
-                extra["malaombra_kinds"] = {name: family for name in files if (family := edit_family(field, name))}
+            if field in FILES:  # only the models that the flow has steps for
+                extra["malaombra_kinds"] = {name: family for name in files if (family := file_family(field, name))}
                 files = [*extra["malaombra_kinds"]]
             inputs.append(io.Combo.Input(field, display_name=label, options=["none", *files], default=pick(files, words), tooltip=tooltip, extra_dict=extra))
         return io.Schema(
@@ -111,17 +111,17 @@ class StudioLoras(io.ComfyNode):
     def define_schema(cls):
         return io.Schema(
             node_id="MalaombraStudioLoras", display_name="LoRA List", category=CATEGORY,
-            description="Any number of LoRAs for one stage. Drop a safetensors file on it to install and add it. The turbo LoRAs of the test takes are not added here.",
+            description="Any number of LoRAs for one flow. Each main model has its own list, that comes back with it. Drop a safetensors file on it to install and add it. The turbo LoRAs are not added here.",
             inputs=[
                 Loras.Input("more", optional=True, tooltip="Another list, applied before this one"),
-                io.Combo.Input("stage", options=loras.CHOICES, default=loras.ANY, tooltip="The model these LoRAs are for. Files made for another model are refused"),
+                io.Combo.Input("stage", options=loras.CHOICES, default=loras.ANY, tooltip="The flow these LoRAs are for. Files made for a model that it does not have are refused"),
                 io.String.Input("rows", default="[]", advanced=True, tooltip="The list, as the panel writes it: name, strength and enabled of each LoRA")],
             outputs=[Loras.Output(display_name="loras")])
 
     @classmethod
     def execute(cls, rows="[]", stage=loras.ANY, more=None) -> io.NodeOutput:
         chosen = read_loras(rows, folder_paths.get_filename_list("loras"))
-        loras.check([name for name, _ in chosen], stage)
+        loras.check([name for name, _ in chosen], loras.STAGES.get(stage, ()))
         return io.NodeOutput([*(more or []), *chosen])
 
 
