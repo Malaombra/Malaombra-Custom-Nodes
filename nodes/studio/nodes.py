@@ -62,9 +62,10 @@ class ModelFiles(io.ComfyNode):
     def define_schema(cls):
         inputs = [Models.Input("more", optional=True, tooltip="The model node before this one")]
         for field, folder, words, label, tooltip in cls.FIELDS:
-            files, extra = folder_paths.get_filename_list(folder), None
+            files, extra = folder_paths.get_filename_list(folder), {"malaombra_folder": folder}
             if field in EDIT_FILES:  # only the models that EDIT has steps for
-                files, extra = [name for name in files if edit_family(field, name)], {"malaombra_kinds": EDIT_FILES[field]}
+                extra["malaombra_kinds"] = {name: family for name in files if (family := edit_family(field, name))}
+                files = [*extra["malaombra_kinds"]]
             inputs.append(io.Combo.Input(field, display_name=label, options=["none", *files], default=pick(files, words), tooltip=tooltip, extra_dict=extra))
         return io.Schema(
             node_id=cls.NAME, display_name=cls.TITLE, category=CATEGORY, inputs=inputs,

@@ -25,7 +25,7 @@ STAGES = {
 SHARED = r"transformer_blocks_\d+_attn_to_[qkv]_"  # Krea 2 and Qwen Image 2.1 can both be written so: the size tells them apart
 CHOICES = [ANY, *STAGES]
 
-_known: dict[str, tuple] = {}  # path -> (date and size, family)
+_known: dict[tuple, tuple] = {}  # path and question -> (date and size, answer)
 
 
 def model_name(stage: str) -> str:
@@ -61,19 +61,19 @@ def family(layers: dict) -> str:
     return "" if marks or re.search(SHARED, text) else OTHER
 
 
-def read(path: Path) -> str:
-    """The family of an installed file. It is read once for each version of the file."""
+def read(path: Path, question=family) -> str:
+    """What the layers of an installed file say, by default its family. It is read once for each version of the file."""
     stat = path.stat()
-    version = (stat.st_mtime_ns, stat.st_size)
-    if _known.get(str(path), (None,))[0] != version:
+    key, version = (str(path), question), (stat.st_mtime_ns, stat.st_size)
+    if _known.get(key, (None,))[0] != version:
         try:
             with open(path, "rb") as file:
                 start = file.read(8)
-                found = family(parse(start + file.read(min(int.from_bytes(start, "little"), MAX_HEADER))))
+                found = question(parse(start + file.read(min(int.from_bytes(start, "little"), MAX_HEADER))))
         except ValueError:
             found = ""  # an older kind of file: nothing can be said
-        _known[str(path)] = (version, found)
-    return _known[str(path)][1]
+        _known[key] = (version, found)
+    return _known[key][1]
 
 
 def refusal(found: str, stage: str) -> str:

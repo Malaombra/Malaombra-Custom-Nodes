@@ -7,7 +7,7 @@ from pathlib import Path
 import re
 import shutil
 
-from . import gallery, loras, shelf
+from . import gallery, loras, models, shelf
 from .takes import FOLDER
 
 SAVED = "MiniMax Studio"
@@ -118,6 +118,16 @@ def register():
         here(request)
         data = await request.json()
         return await answer(lambda: shelf.show(data.get("filename")) or {})
+
+    @routes.get("/malaombra/studio/models")
+    async def model_files(request):
+        return await answer(lambda: {"stamp": models.stamp()})
+
+    @routes.post("/malaombra/studio/models/open")
+    async def model_folder(request):
+        here(request)
+        data = await request.json()
+        return await answer(lambda: shelf.reveal(*models.place(data.get("folder"), data.get("name"))) or {})
 
     @routes.get("/malaombra/studio/loras")
     async def lora_files(request):

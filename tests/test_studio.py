@@ -530,11 +530,47 @@ class Nodes(unittest.TestCase):
         self.assertEqual([name for name, item in fields.items() if (item.display_name or "").startswith("Edit")], ["edit_model"])
         self.assertEqual(fields["edit_model"].options, ["none", files[1], files[3], files[4]])
         self.assertEqual(fields["edit_model"].default, files[4])
-        self.assertEqual(fields["edit_model"].extra_dict["malaombra_kinds"], models.EDIT_FILES["edit_model"])
+        self.assertEqual(fields["edit_model"].extra_dict["malaombra_kinds"], {files[1]: "h3_image", files[3]: "qwen", files[4]: "qwen"})
         self.assertEqual(fields["krea_model"].options, ["none", *files])
         panel = (ROOT / "web" / "image_studio.js").read_text("utf-8")
         for family in models.EDIT_FILES["edit_model"]:
             self.assertIn(f"{family}: ", panel)
+
+    def test_a_model_added_by_the_user_is_known_by_its_layers(self):
+        with tempfile.TemporaryDirectory() as folder:
+            here, other = Path(folder) / "models", Path(folder) / "empty"
+            other.mkdir()
+            (here / "mine").mkdir(parents=True)
+            kept = folder_paths.folder_names_and_paths["diffusion_models"]
+            self.addCleanup(folder_paths.folder_names_and_paths.__setitem__, "diffusion_models", kept)
+            self.addCleanup(folder_paths.filename_list_cache.pop, "diffusion_models", None)
+            folder_paths.folder_names_and_paths["diffusion_models"] = ([str(other), str(here)], kept[1])
+            write = lambda name, layers: (here / name).write_bytes(safetensors({layer: [1] for layer in layers}))
+            qwen, h3_image = (models._LAYERS[family][0] for family in ("qwen", "h3_image"))
+            write("mine/My portraits.safetensors", ["model.diffusion_model." + layer for layer in qwen])
+            write("pictures.safetensors", h3_image)
+            write("film.safetensors", h3_image | {"audio_patch_proj.weight"})
+            write("something.safetensors", ["blocks.0.weight"])
+            (here / "qwen_image_2.1_old.ckpt").write_bytes(b"not a list of layers")
+            family = lambda name: models.edit_family("edit_model", name)
+            mine = str(Path("mine") / "My portraits.safetensors")
+            self.assertEqual([family(name) for name in (mine, "pictures.safetensors", "film.safetensors", "something.safetensors", "qwen_image_2.1_old.ckpt", "gone.safetensors", None)],
+                             ["qwen", "h3_image", None, None, "qwen", None, None])
+            self.assertEqual(models.place("diffusion_models", mine), (here / "mine", here / mine))
+            self.assertEqual(models.place("diffusion_models", "none"), (here, None))  # not the empty folder that comes first
+            self.assertEqual(models.place("diffusion_models", "../secret.txt"), (here, None))
+            before = models.stamp()
+            self.assertEqual(models.stamp(), before)
+            write("something.safetensors", ["blocks.0.weight", "blocks.1.weight"])
+            self.assertNotEqual(models.stamp(), before)
+        with self.assertRaisesRegex(ValueError, "Not a folder"):
+            models.place("custom_nodes")
+
+    def test_every_model_row_has_a_folder_that_may_be_opened(self):
+        studio = load_nodes("studio")
+        for node in (studio.StudioModels, studio.StudioTextEncoders, studio.StudioVaes, studio.StudioTools):
+            for item in node.define_schema().inputs[1:]:
+                self.assertIn(item.extra_dict["malaombra_folder"], models.FOLDERS)
 
     def test_h3_image_reads_the_pictures_by_its_own_names(self):
         images, seen = load_nodes("images"), {}
@@ -785,6 +821,12 @@ class Loras(unittest.TestCase):
         self.assertEqual(module.read_loras("", []), [])
         with self.assertRaisesRegex(ValueError, "'b' is no longer installed"):
             module.read_loras(rows, ["a"])
+
+
+def safetensors(layers: dict) -> bytes:
+    """The beginning of a file with these layers: name -> shape."""
+    head = json.dumps({name: {"dtype": "BF16", "shape": shape, "data_offsets": [0, 0]} for name, shape in layers.items()}).encode()
+    return len(head).to_bytes(8, "little") + head
 
 
 def lora_file(*layers, bare=False) -> bytes:

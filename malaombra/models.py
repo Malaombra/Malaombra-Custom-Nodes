@@ -7,9 +7,12 @@ last model node: when ComfyUI empties its cache they are freed with it.
 from __future__ import annotations
 
 import gc
+import hashlib
+from pathlib import Path
 import re
 import weakref
 
+from . import loras
 from .bridge import run_node
 
 _STORES: "weakref.WeakSet[ModelStore]" = weakref.WeakSet()
@@ -23,14 +26,63 @@ FAMILIES = {
 }
 
 
-# EDIT works with two models, and the file chosen says which: field -> family -> what the names of its files contain.
-# The fields offer only these files, and the panel uses the same words to make the text encoder and the VAE follow.
+# The folders of ComfyUI that the model nodes read, and that their folder buttons may open.
+FOLDERS = ("diffusion_models", "text_encoders", "vae", "loras", "latent_upscale_models", "background_removal")
+
+# EDIT works with two models, and the file chosen says which. The layers of a main model tell it, whatever the name of the
+# file: family -> layers it has, layers it has not. They are the ones that ComfyUI looks for.
+_LAYERS = {
+    "qwen": ({"txt_in.text_norm.weight", "modulation.1.weight", "transformer_blocks.0.attn.norm_q.weight", "img_in.weight", "proj_out.weight"}, set()),
+    "h3_image": ({"video_patch_proj.weight", "condition_proj.weight"}, {"audio_patch_proj.weight"})}
+# For the other files, and for a main model that cannot be read: field -> family -> what the names of its files contain.
 _EDITORS = {"qwen": r"qwen.?image.?2[._-]?1(?!\d)", "h3_image": r"h3.?image"}
 EDIT_FILES = {"edit_model": _EDITORS, "edit_text": {"qwen": r"qwen3.?vl.?8b", "h3_image": r"minimax.?h3"}, "edit_vae": _EDITORS}
 
 
+def _made_for(layers: dict) -> str:
+    names = {re.sub(r"^(model\.)?(diffusion_model|model|net)\.", "", name) for name in layers}
+    return next((family for family, (has, has_not) in _LAYERS.items() if has <= names and not has_not & names), "")
+
+
 def edit_family(field: str, name: str | None) -> str | None:
+    """The model of EDIT that a file belongs to, or None. The fields offer only the files that have one."""
+    if field == "edit_model" and name:
+        import folder_paths
+
+        path = folder_paths.get_full_path("diffusion_models", name)
+        try:
+            if path and (family := loras.read(Path(path), _made_for)):
+                return family
+        except OSError:
+            pass  # it is being copied now: the name is all there is
     return next((family for family, words in EDIT_FILES[field].items() if re.search(words, name or "", re.IGNORECASE)), None)
+
+
+def place(kind: str, name: str | None = None) -> tuple[Path, Path | None]:
+    """The folder of a model file, and the file. Without a file, the folder of its kind that holds the most."""
+    import folder_paths
+
+    if kind not in FOLDERS:
+        raise ValueError("Not a folder of the model nodes")
+    if name and name in folder_paths.get_filename_list(kind) and (path := folder_paths.get_full_path(kind, name)):
+        return Path(path).parent, Path(path)
+    count = lambda folder: sum(1 for file in folder.rglob("*") if file.suffix in folder_paths.supported_pt_extensions) if folder.is_dir() else -1
+    return max(map(Path, folder_paths.get_folder_paths(kind)), key=count), None
+
+
+def stamp() -> str:
+    """It changes when a model file is added, removed or replaced: the panel reads the lists again."""
+    import folder_paths
+
+    found = []
+    for kind in FOLDERS:
+        for name in folder_paths.get_filename_list(kind):
+            try:
+                about = Path(folder_paths.get_full_path(kind, name) or "").stat()
+                found.append((kind, name, about.st_mtime_ns, about.st_size))
+            except OSError:
+                found.append((kind, name))
+    return hashlib.sha256(repr(found).encode()).hexdigest()[:16]
 
 
 class ModelStore:
