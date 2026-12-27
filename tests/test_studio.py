@@ -982,6 +982,13 @@ class Shelf(unittest.TestCase):
         presets.save("body swap", {"qwen": "Everyone in <pictures> stays."}, {})  # the names of the pictures are written in every preset
         self.assertTrue(made("body swap", count=2)[0].startswith("Everyone in <image1> and <image2> stays."))
         presets.save("body swap", {}, {})
+        presets.save("place, one view", {"qwen": "My place."}, {})
+        self.assertEqual(presets.remove("place, one view")["place, one view"], {"removed": True})  # its text goes too
+        self.assertEqual(presets.texts_of("place, one view"), [])
+        for name in ("none", None, "", "x\n"):
+            with self.assertRaises(ValueError):
+                presets.remove(name)
+        presets.save("place, one view", {}, {})
         presets.save("head swap", {}, {"denoise": 1})
         self.assertEqual(set(presets.changed()), {"face close-up", "head swap"})
         self.assertEqual(set(presets.save("face close-up", {}, {})), {"head swap"})  # the original one again

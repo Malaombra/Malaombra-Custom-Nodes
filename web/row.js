@@ -9,6 +9,7 @@ export const ICONS = Object.fromEntries(Object.entries({
   pencil: "M2.5 13.5l.8-3.3 7.6-7.6 2.5 2.5-7.6 7.6zM9.4 4.1l2.5 2.5",
   save: "M2.5 2.5h8.6l2.4 2.4v8.6h-11zM5 2.5v3.6h5V2.5M4.8 13.5V9.2h6.4v4.3",
   cancel: "M3.5 3.5l9 9M12.5 3.5l-9 9",
+  bin: "M2.5 4.5h11M6 4.5V2.5h4v2M4 4.5l.6 9h6.8l.6-9M6.7 7v4M9.3 7v4",
 }).map(([name, path]) => [name, new Path2D(path)]));
 
 /**

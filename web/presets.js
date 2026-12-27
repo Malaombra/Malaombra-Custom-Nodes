@@ -25,6 +25,8 @@ export const presets = () => now[modelOf("edit")] || now.qwen || {};
 export const beginsLike = (text, preset) => [first, now].some((texts) => Object.values(texts).some((one) => text.startsWith((one[preset] || "").slice(0, 40))));
 /** The fields that the user saved in a preset. */
 export const savedFields = (preset) => mine[preset]?.fields;
+/** The presets that the user did not remove. */
+export const remaining = (names) => names.filter((name) => !mine[name]?.removed);
 
 /** What saving keeps of a preset. `before`: the fields when the change began, `fields`: now. An empty text brings back the original. */
 export function changedPreset(preset, model, text, before, fields) {
@@ -75,16 +77,41 @@ function cancel(node, writeFields) {
   writeFields(node, fields);
 }
 
-/** The buttons of the row, and the frame of the prompt during a change. `writeFields(node, fields)` writes them, or those of the preset. */
-export function offerRewriting(node, writeFields) {
+async function remove(node, isSheet) {
+  const preset = value(node, "task");
+  const sure = await app.extensionManager.dialog.confirm({ title: "Remove this preset?", type: "delete",
+    message: `'${preset}' is removed from every workflow, together with what you changed in it. This cannot be undone.${isSheet(preset) ? " Without it EDIT can no longer make this part of a character sheet." : ""}` });
+  if (!sure) return;
+  try {
+    mine = (await ask("presets", { name: preset, remove: true })).presets || {};
+  } catch (error) {
+    return toast("error", "The preset was not removed", error.message);
+  }
+  join();
+  node.setDirtyCanvas(true, true);
+  toast("success", "Preset removed", preset);
+}
+/** The list without the presets that were removed. A workflow that still has one of them goes to "none". */
+function shorten(node) {
+  const field = widget(node, "task"), all = field?.options?.values;
+  if (!Array.isArray(all)) return;
+  const left = remaining(all);
+  if (left.length < all.length) field.options.values = left;
+  if (mine[field.value]?.removed) queueMicrotask(() => setValue(node, "task", "none")); // not in the middle of a drawing
+}
+
+/** The buttons of the row, and the frame of the prompt during a change. `writeFields(node, fields)` writes them, or those of the preset. `isSheet(preset)`: it makes a character sheet. */
+export function offerRewriting(node, writeFields, isSheet) {
+  shorten(node);
   if (!node.malaombraRewriting) {
     node.malaombraRewriting = true;
     const buttons = {
       pencil: { icon: ICONS.pencil, title: "Change this preset: its text, and the shape, size, batch and denoise that it fills", press: begin },
       save: { icon: ICONS.save, title: "Save the preset as it is now. With an empty text the original one comes back", press: (one) => save(one, writeFields) },
       cancel: { icon: ICONS.cancel, title: "Leave the preset as it was", press: (one) => cancel(one, writeFields) },
+      bin: { icon: ICONS.bin, title: "Remove this preset for good, from every workflow", press: (one) => remove(one, isSheet) },
     };
-    rowButtons(node, (one) => ({ task: value(one, "task") === "none" ? [] : editing(one) ? [buttons.save, buttons.cancel] : [buttons.pencil] }));
+    rowButtons(node, (one) => ({ task: value(one, "task") === "none" ? [] : editing(one) ? [buttons.save, buttons.cancel] : [buttons.pencil, buttons.bin] }));
   }
   const area = widget(node, "prompt")?.element, open = Boolean(editing(node)); // ComfyUI makes that box again when it likes
   if (!area || area.classList.contains("mlb-rewriting") === open) return;

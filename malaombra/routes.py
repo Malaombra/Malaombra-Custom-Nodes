@@ -95,7 +95,7 @@ def register():
         here(request)
         data = await request.json()
         data = data if isinstance(data, dict) else {}
-        return await answer(lambda: {"presets": presets.save(data.get("name"), data.get("texts"), data.get("fields"))})
+        return await answer(lambda: {"presets": presets.remove(data.get("name")) if data.get("remove") is True else presets.save(data.get("name"), data.get("texts"), data.get("fields"))})
 
     @routes.post("/malaombra/studio/faces")
     async def likeness(request):

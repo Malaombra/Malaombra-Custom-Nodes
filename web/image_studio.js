@@ -260,7 +260,7 @@ const TEMPLATES = {
       return templateOf("edit", base + 1, items.length > 1 ? items.findIndex((_, at) => at !== base) + 1 : 0);
     };
     followModel(node, "edit", fresh, allTexts());
-    offerRewriting(node, writeFields);
+    offerRewriting(node, writeFields, (preset) => Boolean(sheetOf(node, preset)));
     offerTemplate(node, () => presets()[value(node, "task")] || fresh());
   },
   character: (node) => offerTemplate(node, () => templateOf("character", 1, sent("character").some((item) => roleOf(item) === "photo") ? 1 : 0)),
