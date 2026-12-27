@@ -14,6 +14,16 @@ NOTE = "malaombra"  # the text inside a PNG that says how the studio made it
 SMALL = 512
 
 _known: dict[str, tuple] = {}  # path -> (size and date, what the file says)
+REMEMBERED = 20000
+
+
+def noted(about: dict | None):
+    """What goes inside a PNG that the studio makes."""
+    from PIL.PngImagePlugin import PngInfo
+
+    note = PngInfo()
+    note.add_itxt(NOTE, json.dumps(about or {}, ensure_ascii=False))
+    return note
 
 
 def read(path: Path) -> dict | None:
@@ -35,6 +45,16 @@ def read(path: Path) -> dict | None:
     except json.JSONDecodeError:
         made = {}
     return {**(made if isinstance(made, dict) else {}), "width": width, "height": height, "clear": clear}
+
+
+def about(path: Path, stat: os.stat_result) -> dict | None:
+    """What a file says, read once for each version of it."""
+    version, key = (stat.st_mtime_ns, stat.st_size), str(path)
+    if _known.get(key, (None,))[0] != version:
+        while len(_known) >= REMEMBERED:
+            _known.pop(next(iter(_known)))
+        _known[key] = (version, read(path))
+    return _known[key][1]
 
 
 def born(stat: os.stat_result) -> float:
@@ -68,25 +88,19 @@ def listing(stamp: str = "") -> dict:
 
     answer = {"stamp": now, "inputs": [], "outputs": [], "twins": twins}
     for name, file, path, stat in sorted(found, key=lambda item: (-born(item[3]), item[1])):
-        version = (stat.st_mtime_ns, stat.st_size)
-        if _known.get(path, (None,))[0] != version:
-            _known[path] = (version, read(Path(path)))
-        about = _known[path][1]
-        if about:
-            answer[SIDES[name]].append({**about, "filename": file, "folder": name, "version": f"{stat.st_mtime_ns:x}", "time": round(born(stat) * 1000)})
-    for path in set(_known) - {item[2] for item in found}:
-        _known.pop(path, None)
+        said = about(Path(path), stat)
+        if said:
+            answer[SIDES[name]].append({**said, "filename": file, "folder": name, "version": f"{stat.st_mtime_ns:x}", "time": round(born(stat) * 1000)})
     return answer
 
 
-def small(name) -> Path:
+def small(path: Path) -> Path:
     """A light copy for the grid. It is in ComfyUI's temporary folder, never next to the pictures."""
     import folder_paths
     from PIL import Image, ImageOps
 
-    path = shelf.find(name)
     stat = path.stat()
-    key = hashlib.sha256(f"{path.name}/{stat.st_mtime_ns}/{stat.st_size}".encode("utf-8", "surrogatepass")).hexdigest()[:24]
+    key = hashlib.sha256(f"{path}/{stat.st_mtime_ns}/{stat.st_size}".encode("utf-8", "surrogatepass")).hexdigest()[:24]
     target = Path(folder_paths.get_temp_directory()) / "malaombra-small" / f"{key}.webp"
     if not target.is_file():
         target.parent.mkdir(parents=True, exist_ok=True)

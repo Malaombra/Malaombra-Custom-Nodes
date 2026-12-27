@@ -174,20 +174,26 @@ def around(box, size: tuple[int, int]) -> tuple[int, int, int, int]:
     return (max(0, int(left - side * 0.75)), max(0, int(top - side * 0.65)), min(size[0], int(right + side * 0.75)), min(size[1], int(bottom + side * 0.3)))
 
 
-def heads(pictures: list) -> list:
-    """The head of the largest face of each picture, as tensors. Pictures without a face are left out."""
+def photo(picture):
+    """A tensor of ComfyUI as a PIL picture."""
     from PIL import Image
+
+    return Image.fromarray((picture[0, ..., :3].clamp(0, 1).cpu().numpy() * 255 + 0.5).astype(np.uint8))
+
+
+def heads(pictures: list, share: float = 1.0) -> list:
+    """The head of the largest face of each picture, as tensors. Pictures without a face are left out, and those where the head takes more than `share`."""
     import torch
 
     found = []
     for picture in pictures:
-        image = Image.fromarray((picture[0, ..., :3].clamp(0, 1).cpu().numpy() * 255 + 0.5).astype(np.uint8))
+        image = photo(picture)
         with _lock:
             faces = find(image)
         if faces:
             left, top, right, bottom = around(max((box for box, _, _ in faces), key=lambda box: (box[2] - box[0]) * (box[3] - box[1])), image.size)
             head = picture[:1, top:bottom, left:right, :3]
-            if min(head.shape[1:3]) < 8:
+            if min(head.shape[1:3]) < 8 or (right - left) * (bottom - top) > share * image.width * image.height:
                 continue
             grow = 768 / max(head.shape[1:3])
             if grow > 1:
@@ -267,6 +273,16 @@ def as_person(references: list[list], after: list) -> dict | None:
     together /= np.linalg.norm(together)
     score, face = max(((float(together @ face["numbers"]), face) for face in after), key=lambda pair: pair[0])
     return answer(score, "person", face, known)
+
+
+def alike(picture, references: list[Path]) -> dict:
+    """How much the face of a new picture looks like one person: what is written in its file. Empty when nothing can be compared."""
+    if missing() or not any(known := [faces_of(path) for path in references]):
+        return {}
+    with _lock:
+        found = read(photo(picture))
+    said = as_person(known, found)
+    return {key: said[key] for key in ("score", "says", "why") if said[key] != ""} if said else {"score": 0, "says": "changed", "why": "no face found"}
 
 
 def compare(result: Path, before: Path | None, others: list[Path], character: list[Path]) -> dict:

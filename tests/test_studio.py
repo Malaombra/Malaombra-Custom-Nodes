@@ -34,6 +34,7 @@ shelf = importlib.import_module("malaombra_pack.malaombra.shelf")
 faces = importlib.import_module("malaombra_pack.malaombra.faces")
 character = importlib.import_module("malaombra_pack.malaombra.character")
 gallery = importlib.import_module("malaombra_pack.malaombra.gallery")
+people = importlib.import_module("malaombra_pack.malaombra.people")
 loras = importlib.import_module("malaombra_pack.malaombra.loras")
 models = importlib.import_module("malaombra_pack.malaombra.models")
 routes = importlib.import_module("malaombra_pack.malaombra.routes")
@@ -364,11 +365,11 @@ class Nodes(unittest.TestCase):
             images.SplitPictures.execute([tall] * 7, 400, 600)
         # the preset is already in the prompt, so only the prompt counts; an empty one still means the preset
         edit = lambda *given: images.EditInstructions.execute(*given).result
-        sheet = images.TASKS["character sheet"]
-        self.assertEqual(edit("character sheet", f" {sheet} Red scarf "), (f"{sheet} Red scarf", "character sheet"))
-        self.assertEqual(edit("character sheet", sheet.replace("light grey", "white"))[1], "character sheet")
+        sheet = images.TASKS["all views in one picture"]
+        self.assertEqual(edit("all views in one picture", f" {sheet} Red scarf "), (f"{sheet} Red scarf", "all views in one picture"))
+        self.assertEqual(edit("all views in one picture", sheet.replace("light grey", "white"))[1], "all views in one picture")
         # another text in its place is an edit like the others, that keeps the size of the picture
-        self.assertEqual(edit("character sheet", " Red scarf "), ("Red scarf", "none"))
+        self.assertEqual(edit("all views in one picture", " Red scarf "), ("Red scarf", "none"))
         self.assertTrue(all(len(text) > images.PRESET_START for name, text in images.TASKS.items() if name != images.FREE))
         self.assertEqual(edit("face close-up", ""), (images.TASKS["face close-up"], "face close-up"))
         [task] = [item for item in images.EditInstructions.define_schema().inputs if item.id == "task"]
@@ -392,7 +393,7 @@ class Nodes(unittest.TestCase):
         self.assertEqual(size([tall, wide], "5"), size([tall]))  # that picture is not there: the first
         self.assertEqual(size([tall, wide], images.NO_BASE), size([tall]))
         # a sheet, a shape or a size of the user are not brought back to the picture
-        self.assertEqual(size([tall], task="character sheet"), (1536, 864, {}))
+        self.assertEqual(size([tall], task="all views in one picture"), (1536, 864, {}))
         self.assertEqual(size([tall], shape="1:1 square"), (1536, 1536, {}))
         self.assertEqual(size([tall], shape=images.CUSTOM), (640, 480, {}))
         # the model gets the base first, at the size of the result: with another size the picture shifts
@@ -415,8 +416,8 @@ class Nodes(unittest.TestCase):
         self.assertRegex(text(3, "2"), r"^Edit <image1>\. Give him the hat of <image2> and <image1>\n\nKeep .* framing\.$")
         self.assertRegex(text(2, "6"), r"^Edit <image1>\. Give him the hat of <image1> and <image2>\n")
         self.assertEqual(text(3, images.NO_BASE), "Give him the hat of <image1> and <image2>")
-        self.assertRegex(text(3, "2", "character sheet"), r"^Edit <image1>\. Give")  # that preset was replaced by hand
-        self.assertEqual(images.EditInstructions.execute("character sheet", "", "2", [0] * 3).result, (images.TASKS["character sheet"], "character sheet"))
+        self.assertRegex(text(3, "2", "all views in one picture"), r"^Edit <image1>\. Give")  # that preset was replaced by hand
+        self.assertEqual(images.EditInstructions.execute("all views in one picture", "", "2", [0] * 3).result, (images.TASKS["all views in one picture"], "all views in one picture"))
         self.assertEqual(images.EditInstructions.execute("none", "x", "1", None).result, ("x", "none"))
         told = "[The person] in <image2> is <Subject 1>. <Subject 1> is fully preserved."
         self.assertEqual(text(2, "2", ask=told), told.replace("<image2>", "<image1>"))  # it already says what stays: no order is added
@@ -496,7 +497,7 @@ class Nodes(unittest.TestCase):
         denoise = lambda task="none", base="1", shape=images.AUTO, mask=None: images.EditSize.execute(two, task, base, shape, "1536 px", 640, 480, mask, 0.6).result[5]
         self.assertEqual((denoise(), denoise(base="2"), denoise("body swap"), denoise(mask=mask)), (0.6, 0.6, 0.6, 0.6))
         # these begin a new picture: starting from noise that is not complete would leave them grey
-        self.assertEqual((denoise("character sheet"), denoise(base=images.NO_BASE), denoise(shape="1:1 square"), denoise(shape=images.CUSTOM)), (1, 1, 1, 1))
+        self.assertEqual((denoise("all views in one picture"), denoise(base=images.NO_BASE), denoise(shape="1:1 square"), denoise(shape=images.CUSTOM)), (1, 1, 1, 1))
         self.assertEqual(images.EditSize.execute(two, "none", "1", images.AUTO, "1536 px", 640, 480).result[5], 1)
 
     def test_the_piece_around_a_mask(self):
@@ -618,70 +619,118 @@ class Nodes(unittest.TestCase):
         for text in written:
             self.assertEqual("<Subject 1>" in text, "The target image shows" in text)
 
-    def test_a_character_goes_in_a_photo(self):
+    def character_node(self):
+        """The node, with pictures that say their name by their size."""
         images = load_nodes("images")
-        sheet, photo = [torch.zeros(1, 64, 64, 3)] * 3, torch.zeros(1, 1000, 800, 3)
+        self.addCleanup(setattr, images.library, "open_picture", images.library.open_picture)
+        images.library.open_picture = lambda path: torch.zeros(1, 64, int(path), 3)
+        self.addCleanup(setattr, faces, "missing", faces.missing)
+        faces.missing = lambda: "not installed"
+        return images
+
+    def test_a_character_goes_in_a_photo(self):
+        images = self.character_node()
+        sheet, photo = {"face": [70, 71, 72, 73, 74], "body": [80, 81, 82]}, torch.zeros(1, 1000, 800, 3)
         make = lambda pictures=None, prompt="", clothes=character.OF_PHOTO, shape="automatic", denoise=0.9, who=sheet: images.CharacterPhoto.execute(
             who, prompt, clothes, 1, shape, "1536 px", 1024, 1344, denoise, pictures).result
+        widths = lambda given: [picture.shape[2] for picture in given]
         text, width, height, given, base, back, denoise = make([photo])
-        self.assertTrue(text.startswith("The person in <Picture 1>, <Picture 2> and <Picture 3> is <Subject 1>."))
-        self.assertIn("instead of the person who is in <Picture 4>", text)
-        self.assertEqual((len(given), given[3].shape[1:3], len(base), back, denoise), (4, (height, width), 1, {"size": (800, 1000)}, 0.9))
+        self.assertTrue(text.startswith("The person in <Picture 1>, <Picture 2>, <Picture 3> and <Picture 4> is <Subject 1>."))
+        self.assertIn("instead of the person who is in <Picture 5>", text)
+        self.assertEqual((widths(given)[:4], given[4].shape[1:3], len(base), back, denoise), ([70, 71, 72, 73], (height, width), 1, {"size": (800, 1000)}, 0.9))
         self.assertEqual(width * 1000 // 800 // 32, height // 32)
         # another shape is a new picture: the photo is only looked at
         text, width, height, given, base, back, denoise = make([photo], shape="1:1 square")
-        self.assertEqual((width, height, len(given), back, denoise), (1536, 1536, 4, {}, 1.0))
+        self.assertEqual((width, height, len(given), back, denoise), (1536, 1536, 5, {}, 1.0))
         text, width, height, given, base, back, denoise = make(prompt="She runs on a beach")
-        self.assertEqual((width, height, len(given), base, back, denoise), (1152, 1536, 3, [], {}, 1.0))
+        self.assertEqual((width, height, len(given), base, back, denoise), (1152, 1536, 4, [], {}, 1.0))
         self.assertTrue(text.endswith("In the new photograph: She runs on a beach."))
-        for wrong, words in ((dict(), "Without a photo"), (dict(pictures=[photo], who=[]), "no pictures yet"), (dict(pictures=[photo], who=sheet * 3), "up to 8 pictures")):
+        self.assertEqual(widths(make([photo], clothes=character.OF_CHARACTER)[3])[:5], [70, 71, 72, 80, 81])  # its clothes are those of the body
+        self.assertEqual(widths(make([photo], who={"face": [], "body": [80]})[3])[:1], [80])
+        for wrong, words in ((dict(), "write in the prompt"), (dict(pictures=[photo], who={}), "no pictures yet"), (dict(pictures=[photo, photo]), "One photo, one pose")):
             with self.assertRaisesRegex(ValueError, words):
                 make(**wrong)
+
+    def test_pictures_lend_the_pose_the_outfit_and_the_place(self):
+        images = self.character_node()
+        wide, tall = torch.zeros(1, 1000, 3000, 3), torch.zeros(1, 1500, 1000, 3)
+        make = lambda roles, clothes=character.OF_CHARACTER, prompt="": images.CharacterPhoto.execute(
+            {"face": [70], "body": [80]}, prompt, clothes, 1, "automatic", "1536 px", 1024, 1344, 0.5, images.Chosen([tall if role in ("pose", "photo") else wide for role in roles], roles=roles)).result
+        text, width, height, given, base, back, denoise = make(["place", "outfit", "pose"])
+        self.assertEqual((width, height, base, back, denoise), (1024, 1536, [], {}, 1.0))  # the shape of the pose
+        self.assertEqual([picture.shape[2] for picture in given], [70, 1000, 3000, 3000])  # an outfit wins over the clothes of the sheet: only its head goes in
+        for part in ("The pose of the person in <Picture 2>", "The clothes in <Picture 3> are <Subject 4>", "The place and the light of <Picture 4>", "in <Subject 3>, in the pose of <Subject 2>, wearing <Subject 4>"):
+            self.assertIn(part, text)
+        self.assertNotIn("False", text)
+        # with a photo the outfit goes before it: H3 Image takes the last picture as the scene
+        text, _, _, given, base, back, denoise = make(["photo", "outfit"])
+        self.assertIn("The clothes in <Picture 2> are <Subject 4>", text)
+        self.assertIn("the photograph <Picture 3> with another person in it", text)
+        self.assertEqual((given[1].shape[2], given[2] is base[0], back, denoise), (3000, True, {"size": (1000, 1500)}, 0.5))
+        self.assertEqual(make(["place"], prompt="x")[1:3], (1152, 1536))
 
     def test_only_the_head_goes_in_with_the_clothes_of_the_photo(self):
         import numpy as np
 
-        images = load_nodes("images")
         for name in ("find", "missing"):
             self.addCleanup(setattr, faces, name, getattr(faces, name))
-        faces.missing = lambda: ""
         faces.find = lambda image: [] if image.size[0] == 64 else [(np.array([10, 10, 20, 20]), None, 1), (np.array([400, 100, 500, 220]), None, 1)]
-        body, back, photo = torch.rand(1, 1200, 800, 3), torch.zeros(1, 64, 64, 3), torch.zeros(1, 1024, 1024, 3)
+        body, back = torch.rand(1, 1200, 800, 3), torch.zeros(1, 64, 64, 3)
         self.assertEqual(faces.around((400, 100, 500, 220), (800, 1200)), (310, 22, 590, 256))
         self.assertEqual(faces.around((0, 0, 100, 100), (110, 90)), (0, 0, 110, 90))
-        make = lambda clothes, pictures=None, who=(body, back): images.CharacterPhoto.execute(list(who), "x", clothes, 1, "automatic", "1536 px", 1024, 1344, 1.0, pictures).result
-        text, _, _, given, *_ = make(character.OF_PHOTO, [photo])
-        self.assertEqual([tuple(picture.shape[1:3]) for picture in given], [(642, 768), (1024, 1024)])  # the back has no face to show
-        self.assertTrue(text.startswith("The person in <Picture 1> is <Subject 1>."))
-        self.assertEqual(len(make(character.OF_CHARACTER, [photo])[3]), 3)
-        self.assertEqual(len(make(character.OF_PHOTO, [photo], [back])[3]), 2)  # no face at all: the pictures as they are
-        faces.missing = lambda: "not installed"
-        self.assertEqual(len(make(character.OF_PHOTO, [photo])[3]), 3)
+        self.assertEqual([tuple(head.shape[1:3]) for head in faces.heads([body, back])], [(642, 768)])  # the back has no face to show
+        self.assertEqual(faces.heads([body], 0.05), [])  # already a close-up
+        images = self.character_node()
+        images.library.open_picture = lambda path: path
+        faces.missing = lambda: ""
+        given = lambda clothes, who: len(images.CharacterPhoto.execute(who, "x", clothes, 1, "automatic", "1536 px", 1024, 1344, 1.0).result[3])
+        self.assertEqual(given(character.OF_PHOTO, {"face": [body, back]}), 1)
+        self.assertEqual(given(character.OF_PHOTO, {"face": [back, back]}), 2)  # no face at all: the pictures as they are
+        self.assertEqual(given(character.OF_CHARACTER, {"face": [body, back], "body": [back]}), 2)
 
     def test_the_request_for_a_character_says_whose_clothes(self):
-        ask = lambda clothes, wish="", photo=True: character.request(2, photo, clothes, wish)
+        ask = lambda clothes, wish="", roles=("photo",): character.request(2, list(roles), clothes, wish)
         self.assertIn("The clothes worn in <Picture 3> are <Subject 4>.", ask(character.OF_PHOTO))
         for clothes in character.CLOTHES:
             text = ask(clothes, "laughing!")
             self.assertEqual("<Subject 4>" in text, clothes == character.OF_PHOTO)
             self.assertEqual("wears the same clothes as in <Picture 1> and <Picture 2>" in text, clothes == character.OF_CHARACTER)
             self.assertTrue(text.endswith("there is also this change: laughing!"))
-            self.assertNotIn("  ", text)
-            self.assertNotIn("False", ask(clothes))
-        self.assertIn("with the same clothes", ask(character.OF_CHARACTER, "x", photo=False))
+            for roles in ((), ("pose",), ("outfit",), ("place",), ("outfit", "photo"), ("pose", "outfit", "place")):
+                self.assertNotRegex(ask(clothes, "x", roles), "False|None|  ")
+        self.assertIn("body build and the clothes remain, while the pose, the expression", ask(character.OF_CHARACTER, "x", ()))
         self.assertEqual(ask(character.OF_PHOTO, "It is <subject 1>, whole"), "It is <subject 1>, whole")
         self.assertEqual(character.listed(["a"]), "a")
 
-    def test_the_sheet_gives_the_chosen_character(self):
-        sheet = json.dumps({"current": "Bea", "characters": [{"name": "Ada", "pictures": ["1.png"]}, {"name": "Bea", "pictures": ["2.png", "3.png"]}]})
-        self.assertEqual(character.pictures_of(sheet), ("Bea", ["2.png", "3.png"]))
-        self.assertEqual(character.pictures_of(""), ("", []))
+    def test_a_character_sheet_is_a_series_of_views(self):
         images = load_nodes("images")
-        self.addCleanup(setattr, images.library, "shown_picture", images.library.shown_picture)
-        images.library.shown_picture = lambda file, transparent=False, owner="": (file["filename"], owner)
-        self.assertEqual(images.CharacterSheet.execute(sheet).result[0][1], ("3.png", "the character 'Bea'"))
-        self.assertEqual(images.CharacterSheet.execute().result[0], [])  # Run of ComfyUI starts every flow: an empty sheet is no mistake
-        self.assertIn(f"const MOST = {character.MOST};", (ROOT / "web" / "character.js").read_text("utf-8"))
+        self.assertEqual({group: len(sheet.views) for group, sheet in character.SHEETS.items()}, {"face": 7, "body": 8, "emotions": 8})
+        for preset, group in character.PRESETS.items():
+            sheet = character.SHEETS[group]
+            self.assertEqual((sheet.text.count("<view>"), sheet.text.count("<pictures>"), sheet.width % 32, sheet.height % 32), (1, 1, 0, 0))
+            self.assertTrue(all(re.fullmatch(r"[a-z -]+", view) for view in sheet.views))  # they are names of files
+            self.assertEqual(images.TASK_SHEETS[preset]["views"], list(sheet.views))
+        panel = (ROOT / "web" / "people.js").read_text("utf-8"), (ROOT / "web" / "image_studio.js").read_text("utf-8")
+        self.assertIn(f"const GROUPS = {json.dumps(list(character.SHEETS))};", panel[0])
+        self.assertEqual(set(re.findall(r"(\w+): \"", re.search(r"const ROLES = \{(.+)\};", panel[1])[1])), set(character.ROLES))
+        chosen = images.Chosen([0, 0], {"group": "body", "view": "back"})
+        make = lambda prompt="", task="character sheet: body", pictures=chosen: images.EditInstructions.execute(task, prompt, "2", pictures).result
+        text, task = make()
+        self.assertTrue(text.startswith("The person in <image1> and <image2> is <Subject 1>."))
+        self.assertIn("seen exactly from behind", text)
+        self.assertNotRegex(text, "<view>|<pictures>")
+        self.assertEqual(task, "character sheet: body")
+        self.assertIn("a red coat. In this photograph <Subject 1> is shown so: seen exactly from behind", make("Only a red coat.")[0])  # written by hand, without its place
+        for wrong in (dict(pictures=[0]), dict(task="character sheet: face")):
+            with self.assertRaisesRegex(ValueError, "its own button"):
+                make(**wrong)
+        size = lambda shape="automatic": images.EditSize.execute(chosen, "character sheet: body", "2", shape, "1024 px", 0, 0).result
+        self.assertEqual(size()[:4], (832, 1216, chosen, None))
+        self.assertEqual(size("1:1 square")[:2], (1024, 1024))
+        # it is always made with the files of CHARACTER
+        files = lambda task: images.PresetFiles.execute(task, "of edit", "of character").result
+        self.assertEqual((files("character sheet: face"), files("none"), files("head swap")), (("character", "of character"), ("edit", "of edit"), ("edit", "of edit")))
+        self.assertEqual(images.ChooseEditor.branch({"models": types.SimpleNamespace(flow_family=lambda flow: flow), "family": "character"}), "character")
 
     def test_the_face_score_says_who_changed(self):
         import numpy as np
@@ -975,10 +1024,10 @@ class Shelf(unittest.TestCase):
         photo = shelf.add(data.getvalue(), "phone")
         self.addCleanup(folder_paths.set_temp_directory, folder_paths.get_temp_directory())
         folder_paths.set_temp_directory(str(self.base / "temp"))
-        small = gallery.small(photo.name)
+        small = gallery.small(shelf.find(photo.name))
         with Image.open(small) as picture:
             self.assertEqual(picture.size, (384, 512))
-        self.assertEqual((gallery.small(photo.name), self.names()), (small, ["Input/phone.jpg"]))
+        self.assertEqual((gallery.small(shelf.find(photo.name)), self.names()), (small, ["Input/phone.jpg"]))
         self.assertEqual([(item["width"], item["height"]) for item in gallery.listing()["inputs"]], [(1200, 1600)])
 
     def test_deleting_moves_to_the_recycle_bin(self):
@@ -1182,6 +1231,141 @@ class Library(unittest.TestCase):
         self.assertEqual(h3.stored_take("abc"), take)
         for key in (None, "", "../abc", "nope"):
             self.assertIsNone(h3.stored_take(key))
+
+
+class People(Shelf):
+    """The characters on the disk. The tests of the folder run again with them there: nothing of theirs is in the carousels."""
+
+    def setUp(self):
+        super().setUp()
+        self.addCleanup(folder_paths.set_temp_directory, folder_paths.get_temp_directory())
+        folder_paths.set_temp_directory(str(self.base / "temp"))
+        self.bin = []
+        self.addCleanup(setattr, gallery, "recycle", gallery.recycle)
+        gallery.recycle = lambda path: (self.bin.append(path.name), __import__("shutil").rmtree(path) if path.is_dir() else path.unlink())
+        for name in ("missing", "alike"):
+            self.addCleanup(setattr, faces, name, getattr(faces, name))
+        faces.missing = lambda: "not installed"
+
+    def image(self, light):
+        return torch.full((1, 8, 12, 3), float(light))
+
+    def group(self, name, group):
+        return [path.name for path in people.files(name, group)]
+
+    def test_a_character_is_a_folder(self):
+        people.create("Anna")
+        for wrong in ("", " Anna", "a/b", "..", "nul", "x" * 61, None, "a\\b"):
+            with self.assertRaisesRegex(ValueError, "name of up to"):
+                people.create(wrong)
+        with self.assertRaisesRegex(ValueError, "already"):
+            people.create("Anna")
+        people.create("bea")
+        self.assertEqual(people.names(), ["Anna", "bea"])
+        people.store_new(self.image(0.1), "Anna", {})
+        people.rename("Anna", "Clara")
+        self.assertEqual((people.names(), len(self.group("Clara", "new"))), (["bea", "Clara"], 1))
+        with self.assertRaisesRegex(ValueError, "already"):
+            people.rename("Clara", "bea")
+        with self.assertRaises(FileNotFoundError):
+            people.files("Anna", "face")
+        for group, file in (("face", "../x.png"), ("other", "x.png"), ("face", "x.txt")):
+            with self.assertRaises(ValueError):
+                people.find("bea", group, file)
+        people.delete("Clara")
+        self.assertEqual((people.names(), self.bin, (self.base / "temp/malaombra-new/Clara").exists()), (["bea"], ["Clara"], False))
+
+    def test_pictures_of_the_studio_go_in_a_group(self):
+        first, second = (shelf.add(self.file((shade, 0, 0)), title).name for shade, title in ((1, "front"), (2, "portrait")))
+        people.create("Anna")
+        self.assertEqual(people.add("Anna", "face", [first, second, second]), {"added": 2})
+        self.assertEqual(people.add("Anna", "face", [first]), {"added": 0})
+        self.assertEqual(self.group("Anna", "face"), ["front (2).png", "portrait.png"])  # "front" is only for the view that EDIT makes
+        self.assertEqual(len(shelf.files()), 2)
+        people.add("Anna", "dataset", [first])
+        said = people.listing()
+        [anna] = said["characters"]
+        self.assertEqual(([one["filename"] for one in anna["dataset"]], anna["face"][0]["width"], anna["body"]), (["front.png"], 12, []))
+        self.assertEqual(people.listing(said["stamp"]), {"stamp": said["stamp"]})
+        people.remove("Anna", "face", ["portrait.png"])
+        self.assertEqual((self.bin, people.listing()["stamp"] == said["stamp"]), (["portrait.png"], False))
+        with self.assertRaisesRegex(ValueError, "Select the pictures"):
+            people.add("Anna", "face", [])
+        with self.assertRaises(ValueError):
+            people.empty("Anna", "dataset")
+        people.store_view(self.image(0.5), {"character": "Anna", "group": "body", "view": "back", "run": "a"}, {}, [])
+        copy = people.out("Anna", "body", "back.png")["filename"]
+        people.add("Anna", "body", [second])
+        people.add("Anna", "emotions", [copy])
+        [anna] = people.listing()["characters"]
+        views = lambda group: [(one["filename"], one["view"]) for one in anna[group]]
+        self.assertEqual((views("body"), views("emotions")), ([("portrait.png", None), ("back.png", "back")], [("Anna body back.png", None)]))
+        people.empty("Anna", "body")  # a new series takes the place of the views, not of what was added by hand
+        self.assertEqual(self.group("Anna", "body"), ["portrait.png"])
+
+    def test_the_best_try_of_a_view_stays(self):
+        people.create("Anna")
+        sheet, scores = {"character": "Anna", "group": "face", "view": "front", "run": "a"}, iter((40, 55, 50, 70))
+        faces.alike = lambda picture, references: {"score": next(scores), "says": "close"}
+        kept = lambda **more: people.store_view(self.image(0.5), {**sheet, **more}, {"seed": 1}, [])
+        self.assertEqual([kept()[1] for _ in range(3)], [True, True, False])
+        self.assertEqual((people.note(people.find("Anna", "face", "front.png"))["score"], people.settled(sheet), self.bin), (55, False, []))
+        about, stays = kept(run="b")  # another series takes its place, and the old one can be taken back
+        self.assertEqual((stays, about["view"], self.bin, people.settled({**sheet, "run": "b"}), people.settled(sheet)), (True, "front", ["front.png"], True, False))
+        body = {**sheet, "group": "body"}  # too small to say how much it looks like the person: one try
+        self.assertEqual((people.settled(body), people.store_view(self.image(0.5), body, {}, [])[1], people.settled(body)), (False, True, True))
+
+    def test_the_end_of_edit_puts_a_view_in_the_sheet(self):
+        images = load_nodes("images")
+        people.create("Anna")
+        start = shelf.add(self.file((9, 9, 9)), "start").name
+        sheet = {"character": "Anna", "group": "body", "view": "front", "run": "a"}
+        asked = lambda **more: json.dumps({"flow": "edit", "pictures": [{"filename": start}], "sheet": {**sheet, **more}, "about": {"seed": 3}})
+        end = images.StudioResult
+        self.assertEqual((end.check_lazy_status(None, "edit", asked()), end.check_lazy_status(None, "edit", "")), (["image"], ["image"]))
+        [said] = end.execute(self.image(0.2), "edit", asked()).ui["malaombra_picture"]
+        self.assertEqual((said["kept"], said["sheet"]["view"], self.group("Anna", "body"), len(shelf.files())), (True, "front", ["front.png"], 1))
+        self.assertEqual(end.check_lazy_status(None, "edit", asked()), [])  # another try of the same view would make nothing
+        self.assertTrue(end.execute(None, "edit", asked()).ui["malaombra_picture"][0]["skipped"])
+        # the next views follow the first one, that is read from the disk when their turn comes
+        studio = lambda **more: images.ImageStudio.execute(request=asked(**more)).result[0]
+        self.assertEqual([len(studio(view=view)) for view in ("front", "back")], [1, 2])
+        self.assertEqual(studio(view="back").sheet["view"], "back")
+        people.empty("Anna", "body")
+        with self.assertRaisesRegex(ValueError, "make it first"):
+            studio(view="back")
+
+    def test_a_new_photo_is_a_preview_until_it_is_saved(self):
+        images = load_nodes("images")
+        people.create("Anna")
+        ask = json.dumps({"flow": "character", "person": "Anna", "about": {"seed": 3}})
+        [said] = images.StudioResult.execute(self.image(0.3), "character", ask).ui["malaombra_picture"]
+        self.assertEqual((said["person"], self.group("Anna", "new"), self.group("Anna", "dataset"), shelf.files()), ("Anna", [said["filename"]], [], []))
+        self.assertEqual(people.keep("Anna", [said["filename"]]), {"filenames": [said["filename"]]})
+        self.assertEqual((self.group("Anna", "new"), self.group("Anna", "dataset")), ([], [said["filename"]]))
+        self.assertEqual(shelf.find(people.out("Anna", "dataset", said["filename"])["filename"]).parent.name, "Input")
+        images.StudioResult.execute(self.image(0.4), "character", ask)
+        people.remove("Anna", "new", self.group("Anna", "new"))
+        self.assertEqual((self.group("Anna", "new"), self.bin), ([], []))
+
+    def test_the_sheet_node_gives_the_files_of_the_character(self):
+        images = load_nodes("images")
+        node, sheet = images.CharacterSheet, json.dumps({"current": "Anna"})
+        self.assertEqual((node.execute().result[0], node.execute(sheet).result[0]), ({}, {}))  # Run of ComfyUI starts every flow: no character is no mistake
+        people.create("Anna")
+        before = node.fingerprint_inputs(sheet)
+        people.add("Anna", "emotions", [shelf.add(self.file((5, 5, 5)), "x").name])
+        self.assertNotEqual(node.fingerprint_inputs(sheet), before)
+        self.assertEqual([path.name for path in node.execute(sheet).result[0]["emotions"]], ["x.png"])
+
+    def test_a_character_of_an_old_workflow_comes_in_once(self):
+        from PIL import Image
+
+        for name, size in (("tall", (10, 20)), ("wide", (20, 10))):
+            Image.new("RGB", size).save(shelf.folder("Input") / f"{name}.png")
+        people.bring("Anna", ["tall.png", "gone.png", "wide.png"])
+        people.bring("Anna", ["wide.png"])
+        self.assertEqual((self.group("Anna", "body"), self.group("Anna", "face")), (["tall.png"], ["wide.png"]))
 
 
 if __name__ == "__main__":

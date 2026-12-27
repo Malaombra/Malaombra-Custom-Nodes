@@ -6,7 +6,6 @@ from __future__ import annotations
 
 import hashlib
 import io
-import json
 import os
 from pathlib import Path
 import re
@@ -41,10 +40,16 @@ def old_folder() -> Path:
     return Path(folder_paths.get_input_directory()) / OLD
 
 
-def find(name) -> Path:
-    """The file of a picture, wherever it is now. Nothing outside the studio is ever read."""
+def checked(name) -> str:
+    """The name of a picture, that never leads out of its folder."""
     if not isinstance(name, str) or not re.fullmatch(r"[^\\/:*?\"<>|\x00-\x1f]+", name) or Path(name).suffix.lower() not in SUFFIXES:
         raise ValueError("Not a picture of the Image Studio")
+    return name
+
+
+def find(name) -> Path:
+    """The file of a picture, wherever it is now. Nothing outside the studio is ever read."""
+    checked(name)
     for place in (*(root() / part for part in FOLDERS), old_folder()):
         if (place / name).is_file():
             return place / name
@@ -81,8 +86,6 @@ def add(data: bytes, title: str) -> Path:
 
 def store(image, made: str, about: dict | None = None, *, draft=False) -> Path:
     """Stores the result of a flow, with a line inside the file that says how it was made. The same pixels keep the same file."""
-    from PIL.PngImagePlugin import PngInfo
-
     from . import gallery, takes
 
     ending = f"-{takes.fingerprint(image.mul(255).round())[:16]}.png"
@@ -90,9 +93,7 @@ def store(image, made: str, about: dict | None = None, *, draft=False) -> Path:
         if path.name.endswith(ending):
             return path if draft else keep(path.name)
     path = folder(DRAFTS if draft else OUTPUT) / f"{made}{ending}"
-    note = PngInfo()
-    note.add_itxt(gallery.NOTE, json.dumps(about or {}, ensure_ascii=False))
-    takes.save_frame(path, image[0], pnginfo=note)
+    takes.save_frame(path, image[0], pnginfo=gallery.noted(about))
     return path
 
 

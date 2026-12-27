@@ -107,7 +107,15 @@
 .mlb-face.same { background:#2b7a43e6; } .mlb-face.close { background:#9a6d12e6; } .mlb-face.changed { background:#a8362be6; }
 .mlb-shot.aside .mlb-face { transform:translateX(-50%) scale(.8); }
 .mlb-tile em.mlb-face { top:auto; right:8px; left:auto; bottom:26px; height:20px; padding:0 8px; transform:none; font:bold 12px Arial,sans-serif; } .mlb-tile em.mlb-face.same { background:#2b7a43e6; } .mlb-tile em.mlb-face.close { background:#9a6d12e6; } .mlb-tile em.mlb-face.changed { background:#a8362be6; }
-/* character sheet */
-.mlb-people { align-items:stretch; } .mlb-people .mlb-slot { flex:1 1 180px; max-width:480px; } .mlb-people .mlb-frame { cursor:pointer; } .mlb-people>p { margin:auto; color:#8a8a8a; text-align:center; }
-.mlb-slot.lost { border-color:#c0564b; } .mlb-slot.lost b { color:#ef8a80; }
 .mlb-bar input[type=text] { flex:0 1 180px; }
+/* the characters: three rows on the left; the large picture and the dataset on the right */
+.mlb-halves2 { flex:1 1 0; min-height:0; display:grid; grid-template-columns:2fr 1fr 1fr; gap:14px; }
+.mlb-sheet { min-width:0; min-height:0; display:grid; grid-template-rows:repeat(3,minmax(0,1fr)); gap:10px; }
+.mlb-strip { flex:1 1 0; min-height:0; display:flex; gap:8px; overflow-x:auto; border-radius:6px; background:#0c0c0c; padding:4px; } .mlb-strip>p, .mlb-dataset>p { margin:auto; padding:12px; color:#8a8a8a; text-align:center; } .mlb-dataset>p { grid-column:1/-1; }
+.mlb-strip .mlb-tile { flex:0 0 auto; height:100%; align-items:center; } .mlb-strip .mlb-tile img { flex:none; height:calc(100% - 20px); width:auto; aspect-ratio:var(--shape); object-fit:contain; border-radius:4px; }
+.mlb-dataset { --tile:130px; flex:1 1 0; min-height:0; }
+.mlb-cast .mlb-head button { min-height:24px; } .mlb-cast .mlb-tile em.mlb-face { bottom:auto; top:8px; } .mlb-cast .mlb-fit .mlb-face { top:8px; }
+.mlb-blur .mlb-cast .mlb-tile img { filter:blur(10px); }
+.mlb-warning { margin:0; padding:8px; border-radius:6px; background:#6b2f2a; text-align:center; } .mlb-card label input[type=number] { width:48px; }
+.mlb-goes select.mlb-role { position:absolute; top:var(--top); left:var(--side); max-width:calc(100% - 60px); min-height:24px; padding:0 6px; border-radius:12px; border-color:#8fc0f5; background:#2f7fd6; color:#fff; }
+.mlb-cast .mlb-stage { grid-template-columns:auto minmax(0,1fr) auto; }

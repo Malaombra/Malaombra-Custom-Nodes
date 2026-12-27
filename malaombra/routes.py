@@ -7,7 +7,7 @@ from pathlib import Path
 import re
 import shutil
 
-from . import faces, gallery, loras, models, shelf
+from . import faces, gallery, loras, models, people, shelf
 from .takes import FOLDER
 
 SAVED = "MiniMax Studio"
@@ -97,10 +97,40 @@ def register():
     async def small(request):
         try:
             async with drawing:
-                path = await asyncio.to_thread(gallery.small, request.query.get("filename"))
+                path = await asyncio.to_thread(lambda: gallery.small(shelf.find(request.query.get("filename"))))
         except (ValueError, OSError):
             return web.json_response({"gone": True}, status=404)
         return web.FileResponse(path, headers={"Cache-Control": "max-age=604800"})  # its address changes with the file
+
+    @routes.get("/malaombra/studio/people")
+    async def characters(request):
+        return await answer(people.listing, request.query.get("stamp", ""))
+
+    @routes.get("/malaombra/studio/people/picture")
+    async def character_picture(request):
+        asked = request.query
+        try:
+            path = people.find(asked.get("name"), asked.get("group"), asked.get("filename"))
+            if asked.get("small"):
+                async with drawing:
+                    path = await asyncio.to_thread(gallery.small, path)
+        except (ValueError, OSError):
+            return web.json_response({"gone": True}, status=404)
+        return web.FileResponse(path, headers={"Cache-Control": "max-age=604800"})  # its address changes with the file
+
+    actions = {  # what the buttons of the CHARACTER SHEET do, and the fields that each one sends
+        "create": (people.create, "name"), "rename": (people.rename, "name", "to"), "delete": (people.delete, "name"), "bring": (people.bring, "name", "filenames"),
+        "add": (people.add, "name", "group", "filenames"), "remove": (people.remove, "name", "group", "filenames"), "empty": (people.empty, "name", "group"),
+        "keep": (people.keep, "name", "filenames"), "out": (people.out, "name", "group", "filename"), "open": (people.reveal, "name")}
+
+    @routes.post("/malaombra/studio/people/{action}")
+    async def character_action(request):
+        here(request)
+        action, *fields = actions.get(request.match_info["action"]) or (None,)
+        if action is None:
+            raise web.HTTPNotFound()
+        data = await request.json()
+        return await answer(action, *(data.get(field) for field in fields))
 
     @routes.post("/malaombra/studio/remove")
     async def remove(request):

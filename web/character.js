@@ -1,79 +1,164 @@
 /**
- * The CHARACTER SHEET: the pictures of one or more people, by name. The chosen one goes into CHARACTER, and the face score
- * compares every new photo with all of its pictures. The field "sheet" keeps { current, characters: [{ name, pictures }] }.
+ * The CHARACTER SHEET: on the left the three groups of the chosen character, on the right its new photos and its dataset.
+ * The pictures are files of the Image Studio folder; the field "sheet" keeps only the name of the character: { current }.
  */
 import { app } from "../../scripts/app.js";
 import { el, find, panel, setValue, value } from "./common.js";
-import { folder, smallUrl } from "./image_folder.js";
+import { change, GROUPS, people, personOf, personUrl } from "./people.js";
 
 export const SHEET = "MalaombraCharacterSheet";
-const MOST = 8; // as in malaombra/character.py
+const WAIT = "Wait: some pictures of this character are being made";
+const TITLES = { face: "Face", body: "Body", emotions: "Emotions", dataset: "Dataset", new: "New photo" };
+const HINTS = { face: "Close-ups: select a good picture in the Image Studio, press Edit and choose the preset 'character sheet: face'", body: "The whole body from eight sides: preset 'character sheet: body'",
+  emotions: "Close-ups with an expression: preset 'character sheet: emotions'", dataset: "The photos that you save appear here" };
 
-const read = (node) => { try { const data = JSON.parse(value(node, "sheet") || "{}"); return { current: data.current || "", characters: data.characters || [] }; } catch { return { current: "", characters: [] }; } };
-const chosen = (data) => data.characters.find((one) => one.name === data.current);
-function write(node, data) {
-  app.graph?.beforeChange?.(node);
-  setValue(node, "sheet", JSON.stringify(data));
-  app.graph?.afterChange?.(node); // Ctrl+Z, and the workflow has something to save
-  node.studioRefresh();
-}
-const freeName = (data, wanted, not) => {
-  const taken = new Set(data.characters.filter((one) => one !== not).map((one) => one.name));
-  for (let number = 1; ; number++) { const name = number > 1 ? `${wanted} ${number}` : wanted; if (!taken.has(name)) return name; }
-};
-const known = () => new Map([...folder.inputs, ...folder.outputs].map((item) => [item.id, item]));
-
-/** The chosen character: its name, its pictures, and those that are no longer in the folder. */
-export function character() {
-  const node = find(SHEET), one = node && chosen(read(node)), pictures = one?.pictures || [];
-  return { node, name: one?.name || "", pictures, gone: folder.ready ? pictures.filter((id) => !known().has(id)) : [] };
-}
-/** Adds pictures to the chosen character. The first ones make a new character. */
-export function addToSheet(items) {
+const read = (node) => { try { return JSON.parse(value(node, "sheet") || "{}"); } catch { return {}; } };
+/** Chooses a character in the sheet: it is the one that goes into CHARACTER. */
+export function choose(name) {
   const node = find(SHEET);
-  if (!node) throw new Error("Add the Character Sheet node");
-  const data = read(node);
-  let one = chosen(data);
-  if (!one) data.characters.push(one = { name: data.current = freeName(data, "Character"), pictures: [] });
-  const fresh = items.map((item) => item.id).filter((id) => !one.pictures.includes(id));
-  if (one.pictures.length + fresh.length > MOST) throw new Error(`A character has up to ${MOST} pictures: ${one.name} has ${one.pictures.length} and these are ${fresh.length} more`);
-  one.pictures.push(...fresh);
-  write(node, data);
-  return { name: one.name, added: fresh.length };
+  if (!node || read(node).current === name) return;
+  app.graph?.beforeChange?.(node);
+  setValue(node, "sheet", JSON.stringify({ ...read(node), current: name }));
+  app.graph?.afterChange?.(node); // Ctrl+Z, and the workflow has something to save
+  node.studioRefresh?.();
 }
+/** The chosen character, and how many pictures its sheet has. */
+export function character() {
+  const node = find(SHEET), name = node ? read(node).current || "" : "", person = personOf(name);
+  return { node, name: person ? name : "", pictures: person ? GROUPS.reduce((sum, group) => sum + person[group].length, 0) : 0 };
+}
+/** Copies pictures of the Image Studio into a group of the chosen character. */
+export async function addToSheet(items, group) {
+  const { name } = character();
+  if (!name) throw new Error("Choose a character in CHARACTER SHEET first, or make a new one there");
+  const { added } = await change("add", { name, group, filenames: items.map((item) => item.id) });
+  return `${added ? `${added > 1 ? `${added} pictures` : "The picture"} added to` : "Already in"} ${name}, ${TITLES[group].toLowerCase()}`;
+}
+export const scoreBadge = (item) => item.score == null ? null
+  : el("em", { className: `mlb-face ${item.says}`, textContent: `${item.score}${item.why ? "?" : ""}`, title: `Face score: ${item.score} of 100, compared with the pictures of this person${item.why ? ` (${item.why})` : ""}` });
 
-/** `selected()` gives the selected pictures, `add(items)` puts them in the sheet, `open(id)` shows one in the Image Studio. */
-export function setupCharacter(node, { selected, add, open }) {
-  const bar = el("div", { className: "mlb-bar" }), row = el("div", { className: "mlb-slots mlb-people" }), about = el("div", { className: "mlb-state" });
-  const change = (action) => () => { const data = read(node); action(data, chosen(data)); write(node, data); };
-  let painted = "", asking = false, wrong = "";
-  const button = (label, action, { main, off, title = "" } = {}) => el("button", { type: "button", textContent: label, className: main ? "main" : "", disabled: Boolean(off), title, on: { click: action } });
-  const tile = (id, at, item) => el("div", { className: `mlb-slot${item ? " full" : " lost"}` },
-    el("header", {}, el("b", { textContent: item ? `${at + 1}` : "no longer in the folder" }),
-      button("‹", change((_, one) => { one.pictures.splice(at - 1, 0, ...one.pictures.splice(at, 1)); }), { off: !at, title: "Moves it before" }),
-      button("×", change((_, one) => { one.pictures.splice(at, 1); }), { title: "Takes it out of the sheet. The file stays" })),
-    el("div", { className: "mlb-frame", title: id, on: { click: () => item && open(id) } }, item ? el("img", { src: smallUrl(item), draggable: false }) : el("p", { textContent: id })));
+/**
+ * `selected()` gives the selected pictures of the Image Studio, `sent(id)` is told of a picture that was copied there.
+ * `busy(name)` says that pictures of a character are on their way: they carry its name, so it cannot change now.
+ */
+export function setupCharacter(node, { selected, sent, busy }) {
+  const bar = el("div", { className: "mlb-bar" }), about = el("div", { className: "mlb-state" });
+  const strips = Object.fromEntries(GROUPS.map((group) => [group, { head: el("div", { className: "mlb-head" }), row: el("div", { className: "mlb-strip" }) }]));
+  const large = { head: el("div", { className: "mlb-head" }), stage: el("div", { className: "mlb-stage" }), text: el("div", { className: "mlb-about" }), tools: el("div", { className: "mlb-bar mlb-middle" }) };
+  const dataset = { head: el("div", { className: "mlb-head" }), grid: el("div", { className: "mlb-grid mlb-dataset" }) };
+  let painted = "", asking = false, wrong = "", bringing = false, brought = false;
+  let looking = null; // { group, filename } of the large picture; without it the newest new photo, or the newest of the dataset
 
-  node.studioRefresh = () => {
-    const data = read(node), one = chosen(data), all = known(), picks = selected();
-    const key = JSON.stringify([data, folder.stamp, folder.ready, picks.map((item) => item.id), asking, wrong]);
-    if (key === painted || bar.contains(document.activeElement) && document.activeElement.tagName === "INPUT") return;
-    painted = key;
-    const choice = el("select", { title: "The character that goes into CHARACTER", on: { change: () => { asking = false; const next = read(node); next.current = choice.value; write(node, next); } } },
-      ...(one ? [] : [el("option", { value: "", textContent: "no character yet" })]), ...data.characters.map((other) => el("option", { value: other.name, textContent: other.name, selected: other === one })));
-    const name = el("input", { type: "text", value: one?.name || "", placeholder: "name", title: "The name of this character", disabled: !one, on: {
-      keydown: (event) => { if (event.key === "Enter") name.blur(); },
-      change: () => { const next = read(node), now = chosen(next), text = name.value.trim(); name.blur(); if (!now || !text) return node.studioRefresh(); now.name = next.current = freeName(next, text, now); write(node, next); } } });
-    bar.replaceChildren(choice, name, button("New", change((next) => { asking = false; next.characters.push({ name: next.current = freeName(next, "Character"), pictures: [] }); }), { title: "Another character, still without pictures" }),
-      ...(asking ? [button(`Delete ${one?.name}? The files stay`, () => { asking = false; change((next) => { next.characters = next.characters.filter((other) => other.name !== one.name); next.current = next.characters[0]?.name || ""; })(); }, { main: true }), button("Cancel", () => { asking = false; node.studioRefresh(); })]
-        : [button("Delete", () => { asking = true; node.studioRefresh(); }, { off: !one })]),
-      button(picks.length ? `+ Add the ${picks.length} selected` : "+ Add the selected pictures", async () => { wrong = ""; try { await add(picks); } catch (error) { wrong = error.message || String(error); } node.studioRefresh(); },
-        { main: true, off: !picks.length, title: "Select them in the Image Studio first, or right click a picture there" }));
-    row.replaceChildren(...(one?.pictures.length ? one.pictures.map((id, at) => tile(id, at, all.get(id) || (folder.ready ? null : { id, version: 0, file: { filename: id, type: "studio" } })))
-      : [el("p", { textContent: "Select pictures of one person in the Image Studio, then press + Add. Best: a clear face, the front, the side and the whole body" })]));
-    about.textContent = wrong || (one?.pictures.length ? `${one.pictures.length} of ${MOST} pictures${one.pictures.length < 3 ? ": with three or more the person comes out more alike" : ""}` : "");
-    about.className = `mlb-state${wrong ? " bad" : ""}`;
+  const attempt = (action) => async (event) => {
+    wrong = "";
+    try { await action(event); } catch (error) { wrong = error.message || String(error); }
+    painted = "";
+    node.studioRefresh();
   };
-  panel(node, 260, el("div", { className: "mlb" }, bar, row, about));
+  const button = (label, action, { main, off, title = "" } = {}) => el("button", { type: "button", textContent: label, className: main ? "main" : "", disabled: Boolean(off), title, on: { click: attempt(action) } });
+  const name = () => read(node).current || "";
+  const shown = (person) => {
+    const kept = looking && person[looking.group]?.find((item) => item.filename === looking.filename);
+    if (kept) return { group: looking.group, item: kept };
+    const group = ["new", "dataset"].find((one) => person[one].length);
+    return group ? { group, item: person[group][0] } : null;
+  };
+  const look = (group, item) => { looking = { group, filename: item.filename }; };
+  /** Before a picture leaves its group: the one that takes its place in the large frame. */
+  const next = (person, group, item) => {
+    const list = person[group], at = list.indexOf(item), other = list[at - 1] || list[at + 1]; // the lists begin with the newest: first the newer one
+    looking = other ? { group, filename: other.filename } : null;
+  };
+  /** A new photo arrived: it is shown, unless another new one is being looked at. */
+  node.studioNew = (filename) => { if (looking?.group !== "new" || !personOf(name())?.new.some((item) => item.filename === looking.filename)) looking = { group: "new", filename }; painted = ""; node.studioRefresh(); };
+
+  function tile(group, item, current) {
+    const box = el("div", { className: `mlb-tile${current?.item === item ? " current" : ""}`, title: [item.note, `${item.width}×${item.height}`].filter(Boolean).join("\n"), on: { click: attempt(() => look(group, item)) } },
+      el("img", { src: personUrl(name(), group, item, true), loading: "lazy", draggable: false }), ...(group in strips ? [el("small", { textContent: item.view || item.filename })] : []));
+    box.style.setProperty("--shape", (item.width || 1) / (item.height || 1));
+    const badge = scoreBadge(item);
+    if (badge) box.append(badge);
+    return box;
+  }
+  function paintBar(person) {
+    const waiting = Boolean(person) && busy(person.name);
+    const choice = el("select", { title: "The character that goes into CHARACTER", on: { change: () => { choice.blur(); asking = false; looking = null; choose(choice.value); } } },
+      ...(person ? [] : [el("option", { value: "", textContent: people.list.length ? "choose a character" : "no character yet" })]), ...people.list.map((one) => el("option", { value: one.name, textContent: one.name, selected: one === person })));
+    const field = el("input", { type: "text", value: person?.name || "", placeholder: "name", title: waiting ? WAIT : "The name of this character, and of its folder", disabled: !person || waiting, on: {
+      keydown: (event) => { if (event.key === "Enter") field.blur(); },
+      change: attempt(async () => { const to = field.value.trim(); field.blur(); if (to && to !== person.name) choose((await change("rename", { name: person.name, to })).name); }) } });
+    const fresh = async () => {
+      const taken = new Set(people.list.map((one) => one.name.toLowerCase()));
+      let number = 1;
+      while (taken.has(`character ${number}`)) number++;
+      choose((await change("create", { name: `Character ${number}` })).name);
+    };
+    bar.replaceChildren(choice, field, button("New", fresh, { title: "Another character, still without pictures. Then write its name" }),
+      ...(asking && !waiting ? [button(`Move ${person?.name} to the Recycle Bin, with its sheet and dataset?`, async () => { asking = false; await change("delete", { name: person.name }); choose(people.list[0]?.name || ""); }, { main: true }), button("Cancel", () => { asking = false; })]
+        : [button("Delete", () => { asking = true; }, { off: !person || waiting, title: waiting ? WAIT : "" })]),
+      button("Open folder", () => change("open", { name: person.name }), { off: !person, title: "The folder of this character, with its sheet and its dataset" }));
+  }
+  const adder = (person, group, picks) => button(picks.length ? `+ Add the ${picks.length} selected` : "+ Add", async () => { wrong = await addToSheet(picks, group); }, { off: !person || !picks.length, title: "Copies here the pictures selected in the Image Studio" });
+  const count = (list) => el("span", { textContent: list.length ? `${list.length} picture${list.length > 1 ? "s" : ""}` : "" });
+
+  function paintLarge(person, current) {
+    if (!current) {
+      large.head.replaceChildren(el("b", { textContent: "New photos" }));
+      large.stage.replaceChildren(el("p", { textContent: "The photos of CHARACTER appear here. Those that you do not save disappear when ComfyUI restarts" }));
+      large.text.textContent = "";
+      return large.tools.replaceChildren();
+    }
+    const { group, item } = current, list = person[group], at = list.indexOf(item), sheet = group in strips, waiting = group === "new";
+    // a sheet reads from the left; in the others the newest is on the right
+    const [left, right] = sheet ? [list[at - 1], list[at + 1]] : [list[at + 1], list[at - 1]];
+    const fit = el("div", { className: "mlb-fit" }, el("img", { src: personUrl(person.name, group, item), draggable: false })), badge = scoreBadge(item);
+    fit.style.setProperty("--shape", (item.width || 1) / (item.height || 1));
+    if (badge) fit.append(badge);
+    large.head.replaceChildren(el("b", { textContent: waiting ? "New photo: not saved" : TITLES[group] }), el("span", { textContent: `${(sheet ? at : list.length - 1 - at) + 1}/${list.length}` }));
+    large.stage.replaceChildren(button("‹", () => look(group, left), { off: !left }), el("div", { className: "mlb-shot centre" }, fit), button("›", () => look(group, right), { off: !right }));
+    large.text.textContent = [item.view || item.note || item.filename, `${item.width}×${item.height}`, item.seed !== undefined && `seed ${item.seed}`].filter(Boolean).join(" · ");
+    const drop = () => { next(person, group, item); return change("remove", { name: person.name, group, filenames: [item.filename] }); };
+    const out = button("Copy to the Image Studio", async () => sent((await change("out", { name: person.name, group, filename: item.filename })).filename), { title: "To edit it, enlarge it or use it in a scene" });
+    large.tools.replaceChildren(...(waiting ? [button("Save in the dataset", () => { next(person, group, item); return change("keep", { name: person.name, filenames: [item.filename] }); }, { main: true }), button("Discard", drop, { title: "It is deleted" }), out]
+      : [out, button("Take out", drop, { title: `To the Recycle Bin${sheet && item.view ? ". EDIT can then make the missing pictures again" : ""}` })]));
+  }
+
+  /** Characters of a workflow of December 2026 were kept inside it: they become folders. Those that cannot stay in the workflow, and are tried again when it is opened. */
+  async function bring({ current = "", characters }) {
+    bringing = true;
+    const kept = [];
+    for (const one of characters) if (one.name) try { await change("bring", { name: one.name, filenames: one.pictures }); } catch (error) { wrong = `${one.name}: ${error.message || error}`; kept.push(one); }
+    brought = true;
+    setValue(node, "sheet", JSON.stringify({ current, ...(kept.length ? { characters: kept } : {}) }));
+    bringing = false;
+    node.studioRefresh();
+  }
+  node.studioRefresh = () => {
+    const data = read(node);
+    if (!people.ready || bringing) return;
+    if (data.characters?.length && !brought) return void bring(data);
+    const person = personOf(data.current), picks = selected();
+    const key = JSON.stringify([data.current, people.stamp, picks.map((item) => item.id), asking, wrong, Boolean(person) && busy(person.name)]);
+    if (key === painted || bar.contains(document.activeElement) && ["INPUT", "SELECT"].includes(document.activeElement.tagName)) return;
+    painted = key;
+    paintBar(person);
+    const current = person && shown(person);
+    for (const group of GROUPS) {
+      const list = person?.[group] || [], { head, row } = strips[group], at = row.scrollLeft;
+      head.replaceChildren(el("b", { textContent: TITLES[group] }), count(list), adder(person, group, picks));
+      row.replaceChildren(...(list.length ? list.map((item) => tile(group, item, current)) : [el("p", { textContent: HINTS[group] })]));
+      row.scrollLeft = at;
+    }
+    paintLarge(person, current);
+    const saved = person?.dataset || [], at = dataset.grid.scrollTop;
+    dataset.head.replaceChildren(el("b", { textContent: "Dataset" }), count(saved), adder(person, "dataset", picks));
+    dataset.grid.replaceChildren(...(saved.length ? saved.map((item) => tile("dataset", item, current)) : [el("p", { textContent: HINTS.dataset })]));
+    dataset.grid.scrollTop = at;
+    about.textContent = wrong;
+  };
+  panel(node, 420, el("div", { className: "mlb mlb-cast" }, bar, el("div", { className: "mlb-halves2" },
+    el("div", { className: "mlb-sheet" }, ...GROUPS.map((group) => el("section", { className: "mlb-side" }, strips[group].head, strips[group].row))),
+    el("section", { className: "mlb-side outputs" }, large.head, large.stage, large.text, large.tools),
+    el("section", { className: "mlb-side outputs" }, dataset.head, dataset.grid)), about));
   node.studioRefresh();
 }

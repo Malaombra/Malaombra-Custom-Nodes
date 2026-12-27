@@ -13,7 +13,7 @@ import torch
 from comfy_api.latest import io
 from comfy_execution.graph_utils import ExecutionBlocker
 
-from .malaombra import area, character as person, faces, library, shelf, takes
+from .malaombra import area, character as person, faces, library, people, shelf, takes
 from .malaombra.bridge import run_node
 from .malaombra import loras as lora_files
 from .malaombra.models import FILES, LORAS, apply_loras
@@ -25,6 +25,7 @@ Pictures = io.Custom("MALAOMBRA_PICTURES")
 BackgroundRemoval = io.Custom("BACKGROUND_REMOVAL")
 Seedvr = io.Custom("SEEDVR2_DIT")
 WayBack = io.Custom("MALAOMBRA_WAY_BACK")
+Person = io.Custom("MALAOMBRA_PERSON")
 
 CATEGORY = "Malaombra/Images"
 STEPS = f"{CATEGORY}/Steps"
@@ -46,7 +47,8 @@ SWAPS = {
 TASKS = {
     FREE: "",
     **SWAPS,
-    "character sheet": (
+    **{preset: person.SHEETS[group].text for preset, group in person.PRESETS.items()},
+    "all views in one picture": (
         "Create a character reference sheet of the person in the input image: one wide image with four views of the same person "
         "side by side on a plain light grey studio background. From left to right: full-body front view, full-body left side view, "
         "full-body back view, and a large close-up portrait of the face looking at the camera. Keep the exact face, hair, skin, age "
@@ -97,7 +99,9 @@ H3_TASKS = {
 TASK_TEXTS = {"qwen": TASKS, "h3_image": H3_TASKS}  # model -> its texts
 WIDE, TALL, NEW_PHOTO = "16:9 landscape", "9:16 portrait", "3:4 portrait"
 # with the automatic shape these make a picture of another kind; the others keep the size of the base picture
-TASK_SHAPES = {"character sheet": WIDE, "full body, one view": TALL, "place, four angles": WIDE, "place, one view": WIDE, "scene with the input pictures": WIDE}
+TASK_SHAPES = {"all views in one picture": WIDE, "full body, one view": TALL, "place, four angles": WIDE, "place, one view": WIDE, "scene with the input pictures": WIDE}
+TASK_SHEETS = {preset: {"group": group, "width": sheet.width, "height": sheet.height, "faces": sheet.faces, "views": list(sheet.views)}
+               for preset, group in person.PRESETS.items() for sheet in [person.SHEETS[group]]}  # what the panel needs to know about them
 PRESET_START = 40  # letters: a prompt that begins like a preset still is that preset, also when the rest was changed
 
 MOST_PICTURES = 6
@@ -107,6 +111,14 @@ DENOISE_HELP = ("How much of the base picture is made again. 1: all of it, as th
                 "closer to it. It counts when the result has the size of the base picture")
 BASE_HELP = ("With several pictures: the number of the one to edit. The result has its size, and the model is told to change that one and to take "
              "from the others only what you ask")
+
+
+class Chosen(list):
+    """The pictures that a button sent, with what else it asked: the view of a sheet to make, or what each picture gives to a new photo."""
+
+    def __init__(self, pictures, sheet=None, roles=()):
+        super().__init__(pictures)
+        self.sheet, self.roles = sheet, list(roles)
 
 
 def base_of(count: int, base: str):
@@ -281,6 +293,20 @@ class IsModel(io.ComfyNode):
         return io.NodeOutput(models.flow_family(family) == model)
 
 
+class PresetFiles(io.ComfyNode):
+    @classmethod
+    def define_schema(cls):
+        return io.Schema(
+            node_id="MalaombraPresetFiles", display_name="Files of the Preset", category=STEPS,
+            description="A character sheet is always made with the model and the LoRAs of CHARACTER, that follow several pictures of one person better. Everything else uses those of EDIT.",
+            inputs=[io.String.Input("task", force_input=True), Loras.Input("loras", optional=True), Loras.Input("character_loras", optional=True)],
+            outputs=[io.Combo.Output(display_name="family"), Loras.Output(display_name="loras")])
+
+    @classmethod
+    def execute(cls, task, loras=None, character_loras=None) -> io.NodeOutput:
+        return io.NodeOutput("character", character_loras) if task in person.PRESETS else io.NodeOutput("edit", loras)
+
+
 class ApplyLoras(io.ComfyNode):
     @classmethod
     def define_schema(cls):
@@ -305,8 +331,8 @@ class EditInstructions(io.ComfyNode):
             node_id="MalaombraEditInstructions", display_name="Edit Instructions", category=STEPS,
             description="The request for the edit. A preset only writes its text in the prompt, where you can change it.",
             inputs=[
-                io.Combo.Input("task", display_name="preset", options=list(TASKS), default=FREE, extra_dict={"malaombra_texts": TASK_TEXTS, "malaombra_shapes": TASK_SHAPES},
-                               tooltip="Writes a ready text in the prompt. With 'none' you write all of it"),
+                io.Combo.Input("task", display_name="preset", options=list(TASKS), default=FREE, extra_dict={"malaombra_texts": TASK_TEXTS, "malaombra_shapes": TASK_SHAPES, "malaombra_sheets": TASK_SHEETS},
+                               tooltip="Writes a ready text in the prompt. With 'none' you write all of it. The three character sheets make a whole series of pictures"),
                 io.String.Input("prompt", multiline=True, default="",
                                 tooltip="What the model reads: all of it is yours to change. The pictures are <image1>, <image2>..."),
                 Pictures.Input("pictures", optional=True, tooltip="Without a preset the model is told which one to edit, and to keep the rest of it"),
@@ -319,6 +345,11 @@ class EditInstructions(io.ComfyNode):
         text = prompt.strip() or TASKS[task]
         if not text:
             raise ValueError("Write what to change in the prompt, or choose a preset")
+        if task in person.PRESETS:
+            sheet = getattr(pictures, "sheet", None)
+            if not sheet or sheet["group"] != person.PRESETS[task]:
+                raise ValueError(f"'{task}' starts from its own button: choose the character on the right of EDIT first")
+            return io.NodeOutput(person.view_request(text, sheet["group"], sheet["view"], len(pictures)), task)
         if not any(text.startswith(texts[task][:PRESET_START]) for texts in TASK_TEXTS.values()):
             task = FREE  # the text of the preset was replaced: this is an edit like the others
         count = len(pictures or [])
@@ -384,6 +415,10 @@ class EditSize(io.ComfyNode):
 
     @classmethod
     def execute(cls, pictures, task, base, shape, size, width, height, mask=None, denoise=1.0) -> io.NodeOutput:
+        if task in person.PRESETS:  # all the pictures show the same person: none of them is the base
+            sheet = person.SHEETS[person.PRESETS[task]]
+            made = (sheet.width, sheet.height) if shape == AUTO else picture_size(shape, size, width, height)
+            return io.NodeOutput(*made, pictures, None, {}, 1.0)
         base = base_of(len(pictures), base)
         pictures = [pictures[place] for place in order_of(len(pictures), base)]
         if shape != AUTO or task in TASK_SHAPES:
@@ -482,19 +517,31 @@ class ReadForH3(io.ComfyNode):
             images={f"image_{number}": picture for number, picture in enumerate(pictures, 1)}))
 
 
+def stamps(files: dict) -> list:
+    return [(group, path.name, path.stat().st_mtime_ns) for group, paths in files.items() for path in paths]
+
+
 class CharacterSheet(io.ComfyNode):
     @classmethod
     def define_schema(cls):
         return io.Schema(
             node_id="MalaombraCharacterSheet", display_name="Character Sheet", category=CATEGORY,
-            description="The pictures of your characters. The chosen one goes into CHARACTER: the more sides of the same person, the better.",
-            inputs=[io.String.Input("sheet", default="{}", advanced=True, tooltip="The characters and their pictures, as the panel writes them")],
-            outputs=[Pictures.Output(display_name="character")])
+            description="Your characters: the sheet of each one (face, body, emotions), its new photos and its dataset. The chosen one goes into CHARACTER.",
+            inputs=[io.String.Input("sheet", default="{}", advanced=True, tooltip="The chosen character, as the panel writes it. Its pictures are in the folder of the Image Studio")],
+            outputs=[Person.Output(display_name="character")])
+
+    @staticmethod
+    def files(sheet) -> dict:
+        name = json.loads(sheet or "{}").get("current")
+        return {group: people.files(name, group) for group in people.SHEET} if name in people.names() else {}
+
+    @classmethod
+    def fingerprint_inputs(cls, sheet="{}"):
+        return json.dumps(stamps(cls.files(sheet)))
 
     @classmethod
     def execute(cls, sheet="{}") -> io.NodeOutput:
-        name, files = person.pictures_of(sheet)
-        return io.NodeOutput([library.shown_picture({"filename": file}, owner=f"the character '{name}'") for file in files])
+        return io.NodeOutput(cls.files(sheet))
 
 
 class CharacterPhoto(io.ComfyNode):
@@ -502,14 +549,14 @@ class CharacterPhoto(io.ComfyNode):
     def define_schema(cls):
         return io.Schema(
             node_id="MalaombraCharacterPhoto", display_name="Character in a Photo", category=STEPS,
-            description="Writes the request for MiniMax H3 Image: the person of the sheet takes the place of the one in the photo. Without a photo it is a new one, as the prompt says.",
+            description="Writes the request for MiniMax H3 Image: the person of the sheet takes the place of the one in the photo, or is in a new photo with the pose, the outfit or the place of other pictures.",
             inputs=[
-                Pictures.Input("character", tooltip="From the Character Sheet"),
-                Pictures.Input("pictures", optional=True, tooltip="The photo to do again. Without it the photo is new"),
-                io.String.Input("prompt", multiline=True, default="", tooltip="With a photo: only what is different, or nothing. Without a photo: all that the new one shows"),
-                io.Combo.Input("clothes", options=person.CLOTHES, default=person.OF_PHOTO, tooltip="Whose clothes the person wears. With those of the photo, or of the prompt, only the head is taken from the sheet"),
+                Person.Input("character", tooltip="From the Character Sheet"),
+                Pictures.Input("pictures", optional=True, tooltip="The photo to do again, or what gives the pose, the outfit and the place. Without them the photo is new"),
+                io.String.Input("prompt", multiline=True, default="", tooltip="With a photo: only what is different, or nothing. Without a photo: what the new one shows"),
+                io.Combo.Input("clothes", options=person.CLOTHES, default=person.OF_PHOTO, tooltip="Whose clothes the person wears. An outfit picture always wins. Only with those of the character its whole body goes in: otherwise only the head is taken from the sheet"),
                 io.Int.Input("variations", default=1, min=1, max=20, tooltip="How many pictures for each photo, every one with its own seed. The button makes them one after the other"),
-                io.Combo.Input("shape", options=[AUTO, *SHAPES, CUSTOM], default=AUTO, tooltip="Automatic: exactly the size of the photo. Without a photo it is 3:4 portrait"),
+                io.Combo.Input("shape", options=[AUTO, *SHAPES, CUSTOM], default=AUTO, tooltip="Automatic: exactly the size of the photo, or the shape of the pose picture. Without them it is 3:4 portrait"),
                 io.Combo.Input("size", options=SIZES, default="1536 px", tooltip="Pixels of the long side, when the size is not that of the photo"),
                 io.Int.Input("width", default=1024, min=256, max=4096, step=16, tooltip="Only with the shape 'width × height'"),
                 io.Int.Input("height", default=1344, min=256, max=4096, step=16, tooltip="Only with the shape 'width × height'"),
@@ -520,22 +567,32 @@ class CharacterPhoto(io.ComfyNode):
 
     @classmethod
     def execute(cls, character, prompt, clothes, variations, shape, size, width, height, denoise, pictures=None) -> io.NodeOutput:
-        if not character:
-            raise ValueError("The character has no pictures yet: add them in CHARACTER SHEET")
-        if len(character) > person.MOST:
-            raise ValueError(f"A character has up to {person.MOST} pictures and this one has {len(character)}")
-        photo = pictures[0] if pictures else None
-        if photo is not None and clothes != person.OF_CHARACTER and not faces.missing():
-            character = faces.heads(character) or character  # or the clothes of the sheet come along with the person
-        text = person.request(len(character), photo is not None, clothes, prompt)
-        if photo is None or shape != AUTO:
-            made, back, denoise = picture_size(NEW_PHOTO if shape == AUTO else shape, size, width, height), {}, 1.0
-        else:
+        pictures = pictures or []
+        roles = getattr(pictures, "roles", None) or [person.PHOTO] * len(pictures)
+        if len(set(roles)) < len(pictures):
+            raise ValueError("One photo, one pose, one outfit and one place at a time")
+        given = dict(sorted(zip(roles, pictures), key=lambda item: person.ROLES.index(item[0])))
+        heads, whole = person.choose(character or {}, clothes == person.OF_CHARACTER and person.OUTFIT not in given)
+        sheet = [library.open_picture(path) for path in heads]
+        if not faces.missing():
+            sheet = faces.heads(sheet) or sheet  # or the clothes of the sheet come along with the person
+        sheet += [library.open_picture(path) for path in whole]
+        if not sheet:
+            raise ValueError("The character has no pictures yet: make its sheet in EDIT, or add your own in CHARACTER SHEET")
+        text = person.request(len(sheet), list(given), clothes, prompt)
+        photo, pose, back = given.get(person.PHOTO), given.get(person.POSE), {}
+        if photo is not None and shape == AUTO:
             exact = photo.shape[2], photo.shape[1]
             made, back = work_size(*exact), {"size": exact}
-            photo = resize(photo, *made)
-        photos = [] if photo is None else [photo]
-        return io.NodeOutput(text, *made, [*character, *photos], photos, back, denoise)
+            photo = given[person.PHOTO] = resize(photo, *made)
+        else:
+            photo, denoise = None, 1.0
+            if pose is not None and shape == AUTO:  # a pose fits the frame it was in
+                scale = int(size.split()[0]) / max(pose.shape[1:3])
+                made = tuple(max(256, int(side * scale / 32 + 0.5) * 32) for side in (pose.shape[2], pose.shape[1]))
+            else:
+                made = picture_size(NEW_PHOTO if shape == AUTO else shape, size, width, height)
+        return io.NodeOutput(text, *made, [*sheet, *given.values()], [] if photo is None else [photo], back, denoise)
 
 
 class PlainBackground(io.ComfyNode):
@@ -742,6 +799,11 @@ class OneBranch(io.ComfyNode):
         raise NotImplementedError
 
     @classmethod
+    def more(cls):
+        """Other fields that the choice needs."""
+        return []
+
+    @classmethod
     def branch(cls, given: dict) -> str:
         raise NotImplementedError
 
@@ -749,7 +811,7 @@ class OneBranch(io.ComfyNode):
     def define_schema(cls):
         return io.Schema(
             node_id=cls.NAME, display_name=cls.TITLE, category=STEPS, description=cls.ABOUT,
-            inputs=[cls.choice(), *[io.Image.Input(name, optional=True, lazy=True) for name in cls.BRANCHES]],
+            inputs=[cls.choice(), *cls.more(), *[io.Image.Input(name, optional=True, lazy=True) for name in cls.BRANCHES]],
             outputs=[io.Image.Output(display_name="image")])
 
     @classmethod
@@ -787,11 +849,33 @@ class ChooseEditor(OneBranch):
         return Models.Input("models")
 
     @classmethod
+    def more(cls):
+        return [family_input("edit")]
+
+    @classmethod
     def branch(cls, given):
-        return given["models"].flow_family("edit")
+        return given["models"].flow_family(given.get("family", "edit"))
 
 
 MADE = {"generate": "Generated", "edit": "Edited", "character": "Character", "join": "Joined", "upscale": "Enlarged", "background": "No background"}
+
+
+HEAD_SHARE = 0.6  # a picture where the head takes more than this is already a close-up
+MOST_REFERENCES = 8
+
+
+def for_a_sheet(pictures: list, sheet: dict) -> list:
+    """The pictures a view is made from: those that were sent, and what keeps the series alike."""
+    group = person.SHEETS[sheet["group"]]
+    if group.faces:  # the face once more, from near: the person comes out more alike
+        return pictures if faces.missing() else [*pictures, *faces.heads(pictures, HEAD_SHARE)][:max(MOST_REFERENCES, len(pictures))]
+    first = next(iter(group.views))
+    if sheet["view"] == first:
+        return pictures
+    try:  # the clothes and the shoes that a portrait does not show are those of the first view
+        return [*pictures, library.open_picture(people.find(sheet["character"], sheet["group"], f"{first}.png"))]
+    except FileNotFoundError:
+        raise ValueError(f"The other views follow the '{first}' one, that is not there: make it first") from None
 
 
 class ImageStudio(io.ComfyNode):
@@ -813,6 +897,8 @@ class ImageStudio(io.ComfyNode):
         wanted = json.loads(request or "{}")
         flow = wanted.get("flow")
         pictures = [library.shown_picture(file, transparent=flow == "join") for file in wanted.get("pictures") or []]
+        sheet = wanted.get("sheet") if flow == "edit" else None
+        pictures = Chosen(for_a_sheet(pictures, sheet) if sheet and pictures else pictures, sheet, wanted.get("roles") or ())
         if flow == "join" and len(pictures) < 2:
             raise ValueError("Select at least two pictures to join")
         # the flows that were not asked for stay still, also when the whole workflow runs
@@ -844,6 +930,17 @@ class StudioInput(io.ComfyNode):
         return io.NodeOutput(pictures, area.paint(painted[1], picture.shape[2], picture.shape[1])[None])
 
 
+def present(pictures) -> list:
+    """The files of these pictures that are still in the folder."""
+    found = []
+    for picture in pictures or []:
+        try:
+            found.append(shelf.find(picture.get("filename")))
+        except (FileNotFoundError, ValueError):
+            pass
+    return found
+
+
 class StudioResult(io.ComfyNode):
     """The end of a flow. It gives the picture back to the Image Studio without a wire: ComfyUI does not run loops."""
 
@@ -851,25 +948,40 @@ class StudioResult(io.ComfyNode):
     def define_schema(cls):
         return io.Schema(
             node_id="MalaombraStudioResult", display_name="To the Image Studio", category=CATEGORY, is_output_node=True,
-            description="Puts the result of a flow in the right carousel of the Image Studio.",
+            description="Puts the result of a flow in the right carousel of the Image Studio. The pictures of a character go to its sheet instead.",
             inputs=[
-                io.Image.Input("image"),
+                io.Image.Input("image", lazy=True),
                 io.Combo.Input("flow", options=list(MADE), default="generate", tooltip="The button of the Image Studio that starts this flow"),
                 io.String.Input("request", default="", advanced=True, tooltip="What the button asked for")],
             outputs=[])
 
     @classmethod
-    def execute(cls, image, flow, request="") -> io.NodeOutput:
-        image = image[:1, ..., :4].clamp(0, 1)
+    def check_lazy_status(cls, image=None, flow="generate", request=""):
+        sheet = json.loads(request or "{}").get("sheet")
+        return [] if image is not None or sheet and people.settled(sheet) else ["image"]
+
+    @classmethod
+    def execute(cls, image=None, flow="generate", request="") -> io.NodeOutput:
         asked = json.loads(request or "{}")
+        sheet, about = asked.get("sheet"), asked.get("about") or {}
+        if image is None:  # a try that was not needed: nothing ran
+            return io.NodeOutput(ui={"malaombra_picture": [{"flow": flow, "sheet": sheet, "skipped": True}]})
+        image = image[:1, ..., :4].clamp(0, 1)
+        if sheet:
+            made, kept = people.store_view(image, sheet, about, present(asked.get("pictures")))
+            return io.NodeOutput(ui={"malaombra_picture": [{"flow": flow, "sheet": sheet, "kept": kept, "score": made.get("score")}]})
+        if flow == "character":
+            path, made = people.store_new(image, asked.get("person"), about)
+            return io.NodeOutput(ui={"malaombra_picture": [{
+                "flow": flow, "person": asked["person"], "filename": path.name, "score": made.get("score"), "why": made.get("why"), "width": image.shape[2], "height": image.shape[1]}]})
         known = {path.name for path in shelf.files()}
-        path = shelf.store(image, MADE[flow], asked.get("about") or {}, draft=bool(asked.get("draft")))
+        path = shelf.store(image, MADE[flow], about, draft=bool(asked.get("draft")))
         return io.NodeOutput(ui={"malaombra_picture": [{
             "flow": flow, "width": image.shape[2], "height": image.shape[1],
             "file": {"filename": path.name, "type": "studio"}, "fresh": path.name not in known}]})
 
 
 NODE_CLASS_MAPPINGS = {node.define_schema().node_id: node for node in (
-    ImageStudio, StudioInput, StudioResult, LoadModel, LoadText, LoadVae, LoadTools, QwenTurboFile, IsModel, ApplyLoras, EditInstructions, PictureSize, EditSize, InsideMask, PutBack,
+    ImageStudio, StudioInput, StudioResult, LoadModel, LoadText, LoadVae, LoadTools, QwenTurboFile, IsModel, PresetFiles, ApplyLoras, EditInstructions, PictureSize, EditSize, InsideMask, PutBack,
     SplitPictures, ReferenceBoard, PlainBackground, EnlargeSize, ResizePicture, RtxEnlarge, LoadSeedvr, FreeMemory, ChooseMethod, ChooseEditor, ReadForH3, FaceCloseUp, CharacterSheet, CharacterPhoto)}
 NODE_DISPLAY_NAME_MAPPINGS = {name: node.define_schema().display_name for name, node in NODE_CLASS_MAPPINGS.items()}
