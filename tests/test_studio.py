@@ -365,13 +365,14 @@ class Nodes(unittest.TestCase):
             images.SplitPictures.execute([tall] * 7, 400, 600)
         # the preset is already in the prompt, so only the prompt counts; an empty one still means the preset
         edit = lambda *given: images.EditInstructions.execute(*given).result
-        sheet = images.TASKS["all views in one picture"]
+        sheet = images.named(images.TASKS["all views in one picture"], 1)
+        self.assertIn("the person in the input image: one wide image", sheet)
         self.assertEqual(edit("all views in one picture", f" {sheet} Red scarf "), (f"{sheet} Red scarf", "all views in one picture"))
         self.assertEqual(edit("all views in one picture", sheet.replace("light grey", "white"))[1], "all views in one picture")
         # another text in its place is an edit like the others, that keeps the size of the picture
         self.assertEqual(edit("all views in one picture", " Red scarf "), ("Red scarf", "none"))
         self.assertTrue(all(len(text) > images.PRESET_START for name, text in images.TASKS.items() if name != images.FREE))
-        self.assertEqual(edit("face close-up", ""), (images.TASKS["face close-up"], "face close-up"))
+        self.assertEqual(edit("face close-up", ""), (images.named(images.TASKS["face close-up"], 1), "face close-up"))
         [task] = [item for item in images.EditInstructions.define_schema().inputs if item.id == "task"]
         self.assertEqual(task.as_dict()["malaombra_texts"], images.TASK_TEXTS)
         self.assertEqual(set(images.TASK_TEXTS), set(models._EDITORS))
@@ -417,7 +418,11 @@ class Nodes(unittest.TestCase):
         self.assertRegex(text(2, "6"), r"^Edit <image1>\. Give him the hat of <image1> and <image2>\n")
         self.assertEqual(text(3, images.NO_BASE), "Give him the hat of <image1> and <image2>")
         self.assertRegex(text(3, "2", "all views in one picture"), r"^Edit <image1>\. Give")  # that preset was replaced by hand
-        self.assertEqual(images.EditInstructions.execute("all views in one picture", "", "2", [0] * 3).result, (images.TASKS["all views in one picture"], "all views in one picture"))
+        self.assertEqual(images.EditInstructions.execute("all views in one picture", "", "2", [0] * 3).result[1], "all views in one picture")
+        # these show one person or one place: with more pictures the model is told that they go together
+        for task in ("all views in one picture", "full body, one view", "face close-up", "place, four angles", "place, one view"):
+            one, more = text(1, "1", task, ""), text(3, "2", task, "")
+            self.assertTrue("in the input image" in one and "in <image1>, <image2> and <image3>" in more and "<pictures>" not in one + more, task)
         self.assertEqual(images.EditInstructions.execute("none", "x", "1", None).result, ("x", "none"))
         told = "[The person] in <image2> is <Subject 1>. <Subject 1> is fully preserved."
         self.assertEqual(text(2, "2", ask=told), told.replace("<image2>", "<image1>"))  # it already says what stays: no order is added
@@ -958,6 +963,40 @@ class Shelf(unittest.TestCase):
 
     def names(self):
         return sorted(path.relative_to(shelf.root()).as_posix() for path in shelf.files())
+
+    def test_the_presets_that_the_user_changed(self):
+        presets = importlib.import_module("malaombra_pack.malaombra.presets")
+        images = load_nodes("images")
+        made = lambda task, prompt="", count=1: images.EditInstructions.execute(task, prompt, "1", [0] * count).result
+        self.assertEqual((presets.changed(), presets.texts_of("face close-up")), ({}, []))
+        stock = made("face close-up")
+        before = images.EditInstructions.fingerprint_inputs(task="face close-up", prompt="x")
+        mine = "A passport photo of the person in <pictures>, on a white wall."
+        self.assertEqual(made("face close-up", mine)[1], "none")  # not yet a preset: an edit like the others
+        kept = presets.save("face close-up", {"qwen": mine, "h3_image": mine}, {"shape": "3:4 portrait", "denoise": 0.9})
+        self.assertEqual(kept, presets.changed())
+        self.assertNotEqual(images.EditInstructions.fingerprint_inputs(task="face close-up", prompt="x"), before)  # or the answer of before would come back
+        self.assertEqual(made("face close-up", mine, 2), ("A passport photo of the person in <image1> and <image2>, on a white wall.", "face close-up"))
+        self.assertEqual(made("face close-up")[0], images.named(mine, 1))
+        self.assertEqual(made("face close-up", stock[0]), stock)  # a prompt written with the original text still is that preset
+        presets.save("body swap", {"qwen": "Everyone in <pictures> stays."}, {})  # the names of the pictures are written in every preset
+        self.assertTrue(made("body swap", count=2)[0].startswith("Everyone in <image1> and <image2> stays."))
+        presets.save("body swap", {}, {})
+        presets.save("head swap", {}, {"denoise": 1})
+        self.assertEqual(set(presets.changed()), {"face close-up", "head swap"})
+        self.assertEqual(set(presets.save("face close-up", {}, {})), {"head swap"})  # the original one again
+        self.assertEqual(made("face close-up"), stock)
+        for name, texts, fields in (("none", {"qwen": "x"}, {}), ("x\n", {}, {}), (None, {}, {}), ("a", {"qwen": " "}, {}), ("a", {"../q": "x"}, {}), ("a", {"qwen": "x" * 20001}, {}), ("a", ["x"], {}), ("a", {}, {"steps": 4}), ("a", {}, {"width": "8"}), ("a", {}, {"batch": True})):
+            with self.assertRaises(ValueError):
+                presets.save(name, texts, fields)
+        self.assertEqual([path.name for path in shelf.root().iterdir() if path.is_file()], ["presets.json"])
+        self.assertEqual(self.names(), [])  # it is not among the pictures
+        for damaged in ('{"face close-up": {"texts": ["x"]}}', "{ not json"):
+            (shelf.root() / "presets.json").write_text(damaged, "utf-8")
+            with self.assertLogs(level="WARNING"):
+                self.assertEqual((presets.changed(), presets.texts_of("face close-up")), ({}, []))
+        with self.assertRaisesRegex(ValueError, "damaged"):  # the other presets that are in it are not thrown away
+            presets.save("head swap", {"qwen": "x"}, {})
 
     def test_the_folder_is_next_to_a_portable_comfyui(self):
         self.assertEqual(shelf.root(), self.base / "ComfyUI/Image Studio")

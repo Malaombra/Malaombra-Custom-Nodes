@@ -1,0 +1,67 @@
+/** Square buttons at the end of a row of a node, drawn on the canvas like the row. */
+import { app } from "../../scripts/app.js";
+import { widget } from "./common.js";
+
+const BOX = 20, STEP = BOX + 4, room = (count) => count * STEP + 10; // the space that the row leaves for its buttons
+/** The drawings, on a sheet of 16 × 16. */
+export const ICONS = Object.fromEntries(Object.entries({
+  folder: "M2 4.5h4l1.5 1.5H14v7.5H2z",
+  pencil: "M2.5 13.5l.8-3.3 7.6-7.6 2.5 2.5-7.6 7.6zM9.4 4.1l2.5 2.5",
+  save: "M2.5 2.5h8.6l2.4 2.4v8.6h-11zM5 2.5v3.6h5V2.5M4.8 13.5V9.2h6.4v4.3",
+  cancel: "M3.5 3.5l9 9M12.5 3.5l-9 9",
+}).map(([name, path]) => [name, new Path2D(path)]));
+
+/**
+ * `buttonsOf(node)` says which buttons there are now: { field: [{ icon, title, press }] }. An empty list gives the row its
+ * whole width back. `target` is one node, or the prototype of a type for all its nodes. The fields of a subgraph are made again
+ * now and then (see `govern`) and do not know their place until the next drawing, so the last one is remembered.
+ */
+export function rowButtons(target, buttonsOf) {
+  const { onDrawForeground, onMouseDown, onMouseMove, onMouseLeave } = target;
+  const shown = (node) => node.flags.collapsed ? [] : Object.entries(buttonsOf(node)).flatMap(([field, buttons]) => {
+    const item = widget(node, field), from = node.size[0] - room(buttons.length), y = (node.studioRows ||= {})[field] = item?.last_y ?? node.studioRows[field];
+    return item && !item.options?.hidden && y !== undefined ? buttons.map((button, at) => ({ ...button, key: `${field} ${at}`, x: from + at * STEP, y })) : [];
+  });
+  const under = (node, [x, y]) => shown(node).find((button) => x >= button.x && x <= button.x + BOX && y >= button.y && y <= button.y + BOX);
+  const point = (node, button) => {
+    if (node.studioPointed === button?.key) return;
+    node.studioPointed = button?.key;
+    app.canvas.canvas.title = button?.title || "";
+    node.setDirtyCanvas(true, false);
+  };
+  target.onDrawForeground = function (pen) {
+    onDrawForeground?.apply(this, arguments);
+    if (this.flags.collapsed) return;
+    for (const [field, buttons] of Object.entries(buttonsOf(this))) {
+      const item = widget(this, field), width = buttons.length ? this.size[0] - room(buttons.length) + 9 : undefined;
+      if (item && item.width !== width) { item.width = width; this.setDirtyCanvas(true, true); }
+    }
+    for (const button of shown(this)) {
+      const pointed = button.key === this.studioPointed;
+      pen.save();
+      pen.translate(button.x, button.y);
+      pen.beginPath();
+      pen.roundRect(0, 0, BOX, BOX, 5);
+      pen.fillStyle = pointed ? "#444" : "#000a";
+      pen.strokeStyle = pointed ? "#fff" : "#fff9";
+      pen.fill();
+      pen.stroke();
+      pen.translate(3, 3);
+      pen.scale(0.875, 0.875);
+      pen.strokeStyle = "#fff";
+      pen.lineWidth = 1.4;
+      pen.lineJoin = "round";
+      pen.stroke(button.icon);
+      pen.restore();
+    }
+  };
+  target.onMouseDown = function (event, at) {
+    const button = under(this, at);
+    if (!button) return onMouseDown?.apply(this, arguments);
+    point(this, null); // another button may take its place
+    button.press(this);
+    return true;
+  };
+  target.onMouseMove = function (event, at) { point(this, under(this, at)); return onMouseMove?.apply(this, arguments); };
+  target.onMouseLeave = function () { point(this, null); return onMouseLeave?.apply(this, arguments); };
+}

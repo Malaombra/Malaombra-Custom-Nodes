@@ -13,7 +13,7 @@ import torch
 from comfy_api.latest import io
 from comfy_execution.graph_utils import ExecutionBlocker
 
-from .malaombra import area, character as person, faces, library, people, shelf, takes
+from .malaombra import area, character as person, faces, library, people, presets, shelf, takes
 from .malaombra.bridge import run_node
 from .malaombra import loras as lora_files
 from .malaombra.models import FILES, LORAS, apply_loras
@@ -49,26 +49,26 @@ TASKS = {
     **SWAPS,
     **{preset: person.SHEETS[group].text for preset, group in person.PRESETS.items()},
     "all views in one picture": (
-        "Create a character reference sheet of the person in the input image: one wide image with four views of the same person "
+        "Create a character reference sheet of the person in <pictures>: one wide image with four views of the same person "
         "side by side on a plain light grey studio background. From left to right: full-body front view, full-body left side view, "
         "full-body back view, and a large close-up portrait of the face looking at the camera. Keep the exact face, hair, skin, age "
-        "and body type of the input image. The outfit is identical in all four views. Neutral standing pose, relaxed arms, neutral "
+        "and body type of <pictures>. The outfit is identical in all four views. Neutral standing pose, relaxed arms, neutral "
         "expression, soft even light. No text, no labels, no other people, no objects."),
     "full body, one view": (
-        "Create one full-body studio photograph of the person in the input image, standing upright and facing the camera, arms relaxed, "
-        "on a plain light grey background. Keep the exact face, hair, skin, age and body type of the input image. "
+        "Create one full-body studio photograph of the person in <pictures>, standing upright and facing the camera, arms relaxed, "
+        "on a plain light grey background. Keep the exact face, hair, skin, age and body type of <pictures>. "
         "The whole body from head to feet is visible. Soft even light. No text, no other people, no objects."),
     "face close-up": (
-        "Create one close-up studio portrait of the person in the input image: the face looks at the camera and fills the frame from "
-        "the collar to the top of the hair, on a plain light grey background. Keep the exact face, hair, skin and age of the input "
-        "image. Neutral expression, soft even light. No text, no other people."),
+        "Create one close-up studio portrait of the person in <pictures>: the face looks at the camera and fills the frame from "
+        "the collar to the top of the hair, on a plain light grey background. Keep the exact face, hair, skin and age of <pictures>. "
+        "The person wears the same clothes as in <image1>, and the same glasses if there are any. Neutral expression, soft even light. No text, no other people."),
     "place, four angles": (
-        "Remove every person from the place in the input image, then create a location reference sheet of that empty place: one wide "
+        "Remove every person from the place in <pictures>, then create a location reference sheet of that empty place: one wide "
         "image divided in a two by two grid, showing the same empty place from four different camera angles: from the front, from the "
         "left side, from the right side, from the opposite end. Keep the same architecture, windows, furniture, objects, materials, "
         "colors and light in all four views. Eye level. Completely empty of people. No text, no labels."),
     "place, one view": (
-        "Remove every person from the place in the input image and show the same empty place in one single wide view. Keep the same "
+        "Remove every person from the place in <pictures> and show the same empty place in one single wide view. Keep the same "
         "architecture, windows, furniture, objects, materials, colors and light. Eye level. No people, no text."),
     "scene with the input pictures": (
         "Create one single cinematic photograph, not a grid, with the people and the place of the input images. Keep the exact face, "
@@ -134,6 +134,12 @@ def base_of(count: int, base: str):
 def order_of(count: int, base) -> list:
     """The base picture goes first: for the models it is the one to edit. The others keep their order."""
     return list(range(count)) if base is None else [base, *(place for place in range(count) if place != base)]
+
+
+def named(text: str, count: int) -> str:
+    """<pictures> in the text of a preset is all of them: the more there are of one person or place, the more the model has to know that they go together."""
+    names = person.listed([f"<image{number}>" for number in range(1, count + 1)]) if count > 1 else "the input image"
+    return re.sub(r"<pictures>", names, text, flags=re.IGNORECASE)
 
 
 def for_the_model(text: str, order: list) -> str:
@@ -358,8 +364,13 @@ class EditInstructions(io.ComfyNode):
             outputs=[io.String.Output(display_name="text"), io.String.Output(display_name="task")])
 
     @classmethod
+    def fingerprint_inputs(cls, task=FREE, **_):
+        return json.dumps(presets.texts_of(task))  # whether a prompt is that preset depends on them
+
+    @classmethod
     def execute(cls, task, prompt, base="1", pictures=None, mask=None) -> io.NodeOutput:
-        text = prompt.strip() or TASKS[task]
+        own = presets.texts_of(task)
+        text = prompt.strip() or (own or [TASKS[task]])[0]
         if not text:
             raise ValueError("Write what to change in the prompt, or choose a preset")
         if task in person.PRESETS:
@@ -367,7 +378,7 @@ class EditInstructions(io.ComfyNode):
             if not sheet or sheet["group"] != person.PRESETS[task]:
                 raise ValueError(f"'{task}' starts from its own button: choose the character on the right of EDIT first")
             return io.NodeOutput(person.view_request(text, sheet["group"], sheet["view"], len(pictures)), task)
-        if not any(text.startswith(texts[task][:PRESET_START]) for texts in TASK_TEXTS.values()):
+        if not any(text.startswith(known[:PRESET_START]) for known in (*(texts[task] for texts in TASK_TEXTS.values()), *own)):
             task = FREE  # the text of the preset was replaced: this is an edit like the others
         count = len(pictures or [])
         if count > MOST_PICTURES:
@@ -377,6 +388,7 @@ class EditInstructions(io.ComfyNode):
             text = for_the_model(text, order_of(count, base))
         elif count < 2:
             raise ValueError(f"The preset '{task}' needs two pictures: the base, and one with the person to put in")
+        text = named(text, count)
         if task == FREE and count and base is not None:
             painted, box = area.over(mask, pictures[base])
             told = SUBJECT.search(text)  # this way of writing already says what to edit and what stays: an order would only confuse it

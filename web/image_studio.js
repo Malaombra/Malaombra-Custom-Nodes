@@ -9,6 +9,7 @@ import { folder, pictureGrid, readFolder, smallUrl } from "./image_folder.js";
 import { centres, setupSheet } from "./join_sheet.js";
 import { maskSheet, openMask } from "./mask.js";
 import { modelOf } from "./models.js";
+import { allTexts, beginsLike, CUSTOM, FILLED, learnTexts, offerRewriting, presets, readPresets, savedFields } from "./presets.js";
 import { followModel, offerTemplate, templateOf } from "./template.js";
 
 const JOINER = "MalaombraReferenceBoard", STUDIO = "MalaombraImageStudio", INPUT = "MalaombraStudioInput", RESULT = "MalaombraStudioResult", SLOTS = "MalaombraSceneReferences";
@@ -65,7 +66,7 @@ const withH3 = () => editor() === "h3_image";
 /** The preset that still counts: once its text is replaced it is an edit like the others, as in nodes/images/nodes.py. */
 function presetOf(maker) {
   const task = value(maker, "task"), text = (value(maker, "prompt") || "").trim();
-  return !text || sheetOf(maker) || Object.values(written).some((texts) => text.startsWith((texts[task] || "").slice(0, 40))) ? task : "none";
+  return !text || sheetOf(maker) || beginsLike(text, task) ? task : "none";
 }
 /** The shape of EDIT, or nothing when the result has the size of the base picture. Some presets have a shape of their own. */
 const editShape = (maker) => { const shape = value(maker, "shape"); return shape === "automatic" ? ownShapes[presetOf(maker)] : shape; };
@@ -213,7 +214,7 @@ function sampling(node, flow) {
   if (!(flow === "edit" && withH3())) oneSwitch(node);
   settle(node, flow);
 }
-const CUSTOM = "width × height", SIZED = ["shape", "size", "width", "height"], sizeOf = (node) => SIZED.map((name) => value(node, name));
+const SIZED = ["shape", "size", "width", "height"], sizeOf = (node) => SIZED.map((name) => value(node, name));
 const within = (side) => Math.max(256, Math.min(4096, near16(side)));
 /**
  * Shape, long side, width and height say the same thing, so none of them is ever locked: whoever writes a width or a height
@@ -258,7 +259,8 @@ const TEMPLATES = {
       const { items } = going("edit"), base = Math.max(0, baseAt(items));
       return templateOf("edit", base + 1, items.length > 1 ? items.findIndex((_, at) => at !== base) + 1 : 0);
     };
-    followModel(node, "edit", fresh, written);
+    followModel(node, "edit", fresh, allTexts());
+    offerRewriting(node, writeFields);
     offerTemplate(node, () => presets()[value(node, "task")] || fresh());
   },
   character: (node) => offerTemplate(node, () => templateOf("character", 1, sent("character").some((item) => roleOf(item) === "photo") ? 1 : 0)),
@@ -266,9 +268,12 @@ const TEMPLATES = {
 const MOST = 100;
 /** How many pictures the button of a flow makes, one after the other. */
 const batchOf = (maker) => Math.max(1, Math.min(MOST, Math.round(Number(maker && value(maker, "batch")) || 1)));
-/** The fields that a preset fills, for what it makes. They stay free to change, and yours come back after it. */
-const FILLED = ["shape", "size", "width", "height", "batch", "denoise"];
+/** What a preset writes in the fields, for what it makes and as the user saved it. Nothing when it leaves them alone. */
 function filledBy(node, task) {
+  const made = madeFor(node, task), saved = savedFields(task);
+  return (made || saved) && { ...made, ...saved };
+}
+function madeFor(node, task) {
   const sheet = sheetOf(node, task);
   if (!sheet) return ownShapes[task] && { shape: ownShapes[task], denoise: 1 };
   const { width, height, views } = sheet, far = (size) => Math.abs(parseInt(size) - Math.max(width, height));
@@ -284,7 +289,10 @@ function fillFields(node) {
   if (!filledBy(node, before) || !kept.malaombraFields) kept.malaombraFields = now();
   if (kept.malaombraBatchFor && kept.malaombraBatch) kept.malaombraFields.batch = kept.malaombraBatch; // saved before 2026-12-27 with a sheet on
   delete kept.malaombraBatchFor;
-  const own = kept.malaombraFields, made = filledBy(node, task), next = { ...own, ...made };
+  writeFields(node);
+}
+/** Writes these fields, or those of the preset: what it does not fill is as the user had it. */
+function writeFields(node, next = { ...node.properties?.malaombraFields, ...filledBy(node, value(node, "task")) }) {
   node.studioSizing = true;
   queueMicrotask(() => { // not in the middle of a drawing
     for (const name of FILLED) if (next[name] !== undefined) setValue(node, name, next[name]);
@@ -325,9 +333,7 @@ const RULES = {
 };
 const RULED = { generate: "turbo", edit: "turbo", upscale: "up_to", background: "transparent", character: "clothes" }; // a field that only the node of that flow has
 
-let written = {}, ownShapes = {}; // model -> name -> text, and name -> shape, as nodes/images/nodes.py has them
-/** The texts of the presets for the model of EDIT. */
-const presets = () => written[modelOf("edit")] || written.qwen || {};
+let ownShapes = {}; // preset -> shape, as nodes/images/nodes.py has them
 /** The preset that puts one person in the place of another, when that is what EDIT will do. */
 const swapping = () => { const maker = owner("edit", "base"), preset = maker && presetOf(maker); return / swap$/.test(preset) ? preset : ""; };
 let entering = 0; // how many pictures go in EDIT now
@@ -1032,7 +1038,8 @@ app.registerExtension({
   beforeRegisterNodeDef(nodeType, nodeData) {
     if (nodeData.name === "MalaombraEditInstructions") {
       const { malaombra_texts: texts, malaombra_shapes: shapes, malaombra_sheets: sheets } = nodeData.input?.required?.task?.[1] || {};
-      [written, ownShapes] = [texts || {}, shapes || {}];
+      learnTexts(texts);
+      ownShapes = shapes || {};
       learnSheets(sheets);
     }
     const setup = SETUPS[nodeData.name];
@@ -1067,6 +1074,7 @@ app.registerExtension({
     };
   },
   setup() {
+    readPresets().catch((error) => console.warn("Image Studio: the presets that were changed could not be read:", error.message));
     try { blur(Boolean(localStorage.getItem(BLUR))); } catch { /* no storage: it starts off */ }
     // ComfyUI gives the wheel to its notes, and then the canvas does not zoom over them
     const note = window.LiteGraph.registered_node_types.MarkdownNote?.prototype;

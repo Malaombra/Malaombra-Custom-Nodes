@@ -30,6 +30,7 @@ class Sheet(NamedTuple):
 _LEFT, _RIGHT = "the left side of the picture", "the right side of the picture"
 _KEPT = "the identity, facial features, eye colour, hair, skin, marks of the skin, age and glasses"
 _STUDIO = "Plain light grey seamless background, soft even studio light"
+_WORN = "<Subject 1> wears the clothes of <image1>, that are visible at the neck and on the shoulders. "  # with photos in different clothes the shoulders came out bare
 
 
 def _head(side):
@@ -50,7 +51,7 @@ SHEETS = {
         "from above": "the head tilted down and the face still straight to the camera, seen from above the forehead: the top of the head is visible, the eyes look up into the lens",
         "from below": "the head tilted back and the face still straight to the camera, seen from below the chin: the underside of the jaw and the nostrils are visible, the eyes look down into the lens",
     }, ("The person in <pictures> is <Subject 1>. The target image is one single close-up photograph of <Subject 1>, the head and the shoulders, with <view>. "
-        f"<Subject 1> is partially preserved; {_KEPT} remain, while the pose, the light and the background change. Relaxed neutral expression, mouth closed. "
+        f"<Subject 1> is partially preserved; {_KEPT} remain, while the pose, the light and the background change. {_WORN}Relaxed neutral expression, mouth closed. "
         f"{_STUDIO} from the front, 85 mm lens, sharp focus, natural skin texture with pores. One person, one view, no text.")),
     "body": Sheet(832, 1216, False, {
         "front": "seen exactly from the front: the face, the chest and the toes point at the camera",
@@ -72,7 +73,7 @@ SHEETS = {
         "disgusted": "disgusted: the nose wrinkled, the upper lip raised, the eyes narrowed",
     }, ("The person in <pictures> is <Subject 1>. The target image is one single close-up photograph of <Subject 1>, the head and the shoulders, seen from the front, "
         "eyes and head towards the camera, and <Subject 1> is <view>. "
-        f"<Subject 1> is partially preserved; {_KEPT} remain, while the expression, the light and the background change. The expression is strong, natural and easy to read. "
+        f"<Subject 1> is partially preserved; {_KEPT} remain, while the expression, the light and the background change. {_WORN}The expression is strong, natural and easy to read. "
         f"{_STUDIO} from the front, 85 mm lens, sharp focus, natural skin texture with pores. One person, one view, no text.")),
 }
 PRESETS = {f"character sheet: {group}": group for group in SHEETS}  # the presets of EDIT that make a group

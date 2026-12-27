@@ -7,7 +7,7 @@ from pathlib import Path
 import re
 import shutil
 
-from . import faces, gallery, loras, models, people, shelf
+from . import faces, gallery, loras, models, people, presets, shelf
 from .takes import FOLDER
 
 SAVED = "MiniMax Studio"
@@ -85,6 +85,17 @@ def register():
     @routes.get("/malaombra/studio/list")
     async def pictures(request):
         return await answer(gallery.listing, request.query.get("stamp", ""))
+
+    @routes.get("/malaombra/studio/presets")
+    async def changed_presets(request):
+        return await answer(lambda: {"presets": presets.changed()})
+
+    @routes.post("/malaombra/studio/presets")
+    async def save_preset(request):
+        here(request)
+        data = await request.json()
+        data = data if isinstance(data, dict) else {}
+        return await answer(lambda: {"presets": presets.save(data.get("name"), data.get("texts"), data.get("fields"))})
 
     @routes.post("/malaombra/studio/faces")
     async def likeness(request):

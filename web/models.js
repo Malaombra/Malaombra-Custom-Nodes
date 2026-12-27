@@ -4,6 +4,7 @@
  */
 import { app } from "../../scripts/app.js";
 import { ask, find, setValue, value, widget } from "./common.js";
+import { ICONS, rowButtons } from "./row.js";
 
 const MAIN = "MalaombraStudioModels", FIELD = { generate: "krea_model", edit: "edit_model", character: "character_model" };
 const FOLLOWERS = { krea_text: ["generate", "MalaombraStudioTextEncoders"], krea_vae: ["generate", "MalaombraStudioVaes"],
@@ -32,54 +33,11 @@ function follow() {
   }
 }
 
-// -- the folder button at the end of a row -------------------------------------------
-
-const BOX = 20, ROOM = BOX + 14; // the button, and the space that a row leaves for it
-const FOLDER = new Path2D("M2 4.5h4l1.5 1.5H14v7.5H2z");
-
-function folderButtons(nodeType, folders) {
-  const proto = nodeType.prototype, { onDrawForeground, onMouseDown, onMouseMove, onMouseLeave } = proto;
-  const rows = (node) => (node.widgets || []).filter((item) => folders[item.name]);
-  const under = (node, [x, y]) => x >= node.size[0] - ROOM && x <= node.size[0] - ROOM + BOX && !node.flags.collapsed
-    ? rows(node).find((item) => y >= item.last_y && y <= item.last_y + BOX) : null;
-  const point = (node, item) => {
-    if (node.studioFolder === item) return;
-    node.studioFolder = item;
-    app.canvas.canvas.title = item ? "Open the folder of this file, to add your own" : "";
-    node.setDirtyCanvas(true, false);
-  };
-  proto.onDrawForeground = function (pen) {
-    onDrawForeground?.apply(this, arguments);
-    if (this.flags.collapsed) return;
-    for (const item of rows(this)) {
-      if (item.width !== this.size[0] - ROOM + 9) { item.width = this.size[0] - ROOM + 9; this.setDirtyCanvas(true, true); }
-      if (item.last_y === undefined) continue;
-      pen.save();
-      pen.translate(this.size[0] - ROOM, item.last_y);
-      pen.beginPath();
-      pen.roundRect(0, 0, BOX, BOX, 5);
-      pen.fillStyle = item === this.studioFolder ? "#444" : "#000a";
-      pen.strokeStyle = item === this.studioFolder ? "#fff" : "#fff9";
-      pen.fill();
-      pen.stroke();
-      pen.translate(3, 3);
-      pen.scale(0.875, 0.875);
-      pen.strokeStyle = "#fff";
-      pen.lineWidth = 1.4;
-      pen.lineJoin = "round";
-      pen.stroke(FOLDER);
-      pen.restore();
-    }
-  };
-  proto.onMouseDown = function (event, at) {
-    const item = under(this, at);
-    if (!item) return onMouseDown?.apply(this, arguments);
-    ask("models/open", { folder: folders[item.name], name: item.value }).catch((error) => app.extensionManager.toast.add({ severity: "error", summary: "The folder did not open", detail: error.message, life: 5000 }));
-    return true;
-  };
-  proto.onMouseMove = function (event, at) { point(this, under(this, at)); return onMouseMove?.apply(this, arguments); };
-  proto.onMouseLeave = function () { point(this, null); return onMouseLeave?.apply(this, arguments); };
-}
+/** The button at the end of every row opens the folder of its file. */
+const folderButtons = (nodeType, folders) => rowButtons(nodeType.prototype, (node) => Object.fromEntries(Object.entries(folders).map(([field, folder]) => [field, [{
+  icon: ICONS.folder, title: "Open the folder of this file, to add your own",
+  press: () => ask("models/open", { folder, name: value(node, field) }).catch((error) => app.extensionManager.toast.add({ severity: "error", summary: "The folder did not open", detail: error.message, life: 5000 })),
+}]])));
 
 let stamp = null;
 /** A model file that was added while the page was open appears in the lists, without the R key. */
