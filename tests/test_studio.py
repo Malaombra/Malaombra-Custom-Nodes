@@ -669,6 +669,28 @@ class Nodes(unittest.TestCase):
         self.assertEqual((given[1].shape[2], given[2] is base[0], back, denoise), (3000, True, {"size": (1000, 1500)}, 0.5))
         self.assertEqual(make(["place"], prompt="x")[1:3], (1152, 1536))
 
+    def test_a_pose_leaves_its_room_behind(self):
+        images = self.character_node()
+        pose, place, outline = torch.ones(1, 64, 64, 3), torch.zeros(1, 48, 48, 3), torch.zeros(1, 64, 64)
+        outline[:, 16:48, 16:48] = 1
+        asked = []
+        images.run_node = lambda name, **inputs: asked.append(name) or [outline]
+        models = type("Models", (), {"background": lambda self: "the outline model"})()
+        make = lambda roles, prompt="", models=models: images.CharacterPhoto.execute(
+            {"face": [70]}, prompt, character.OF_PROMPT, "automatic", "1024 px", 1024, 1344, 1.0, images.Chosen([place if role == "place" else pose for role in roles], roles=roles), models).result
+        text, _, _, given, *_ = make(["pose", "place"])
+        self.assertTrue(given[1][0, 32, 32].eq(1).all() and torch.allclose(given[1][0, 2, 2], torch.full((3,), 200 / 255), atol=0.01))
+        self.assertTrue(given[2] is place)
+        self.assertIn("the room and the light of <Picture 2>", text)
+        self.assertIn("everything around <Subject 1> is what <Picture 3> shows", text)
+        self.assertFalse(make(["pose"], "in a library")[3][1].eq(1).all())
+        self.assertEqual(asked, ["RemoveBackground"] * 2)
+        # nothing else says where the person is, or a workflow without the wire: the picture goes in whole
+        self.assertTrue(make(["pose"])[3][1] is pose and make(["pose", "place"], models=None)[3][1] is pose)
+        self.assertEqual(len(asked), 2)
+        outline[:] = 0  # nobody was found
+        self.assertTrue(make(["pose", "place"])[3][1] is pose)
+
     def test_only_the_head_goes_in_with_the_clothes_of_the_photo(self):
         import numpy as np
 

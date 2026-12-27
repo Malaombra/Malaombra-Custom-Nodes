@@ -560,6 +560,12 @@ class CharacterSheet(io.ComfyNode):
         return io.NodeOutput(cls.files(sheet))
 
 
+def alone(picture, models):
+    """The person of a picture on plain grey. When nobody is found, the picture as it is."""
+    outline = run_node("RemoveBackground", bg_removal_model=models.background(), image=picture)[0]
+    return on_plain(picture, outline, parse_colour("#C8C8C8"), 0, False)[0].cpu() if outline.max() > 0.5 else picture
+
+
 class CharacterPhoto(io.ComfyNode):
     @classmethod
     def define_schema(cls):
@@ -576,12 +582,13 @@ class CharacterPhoto(io.ComfyNode):
                 io.Int.Input("width", default=1024, min=256, max=4096, step=16, tooltip="Only with the shape 'width × height'"),
                 io.Int.Input("height", default=1344, min=256, max=4096, step=16, tooltip="Only with the shape 'width × height'"),
                 io.Float.Input("denoise", default=1.0, min=0.05, max=1.0, step=0.01, tooltip="How much of the photo is made again. Lower: closer to the photo, "
-                               "and so to the person who was in it. It counts when the result has the size of the photo")],
+                               "and so to the person who was in it. It counts when the result has the size of the photo"),
+                Models.Input("models", optional=True, tooltip="With them, only the person of a pose picture goes in: otherwise its room often stays")],
             outputs=[io.String.Output(display_name="text"), io.Int.Output(display_name="width"), io.Int.Output(display_name="height"), Pictures.Output(display_name="pictures"),
                      Pictures.Output(display_name="photo"), WayBack.Output(display_name="way back"), io.Float.Output(display_name="denoise")])
 
     @classmethod
-    def execute(cls, character, prompt, clothes, shape, size, width, height, denoise, pictures=None) -> io.NodeOutput:
+    def execute(cls, character, prompt, clothes, shape, size, width, height, denoise, pictures=None, models=None) -> io.NodeOutput:
         pictures = pictures or []
         roles = getattr(pictures, "roles", None) or [person.PHOTO] * len(pictures)
         if len(set(roles)) < len(pictures):
@@ -596,6 +603,8 @@ class CharacterPhoto(io.ComfyNode):
             raise ValueError("The character has no pictures yet: make its sheet in EDIT, or add your own in CHARACTER SHEET")
         text = person.request(len(sheet), list(given), clothes, prompt)
         photo, pose, back = given.get(person.PHOTO), given.get(person.POSE), {}
+        if pose is not None and models is not None and (person.PLACE in given or prompt.strip()):  # something else says where it is
+            given[person.POSE] = alone(pose, models)
         if photo is not None and shape == AUTO:
             exact = photo.shape[2], photo.shape[1]
             made, back = work_size(*exact), {"size": exact}

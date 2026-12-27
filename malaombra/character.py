@@ -129,8 +129,8 @@ def _new(sheet, at, own, _, ending):
         f"The target image is one single real photograph of <Subject 1>{' in <Subject 3>' if place else ''}{', in the pose of <Subject 2>' if pose else ''}{', wearing <Subject 4>' if outfit else ''}, not a sheet with more views.",
         f"<Subject 1> is partially preserved; {LOOKS}{' and the clothes' if own else ''} remain, while {f'{replaced}, and ' if replaced else ''}{new}.",
         # without "only" and "every garment" the clothes of the pose stay, above all when it is a picture of the same person
-        pose and f"<Subject 2> is transferred to <Subject 1>: only the position of the body. The face, the hair and all the clothes of the person who was in {pose} are gone.",
-        place and "<Subject 3> is fully preserved.",
+        pose and f"<Subject 2> is transferred to <Subject 1>: only the position of the body. The face, the hair and all the clothes of the person who was in {pose} are gone{f', and so are the furniture, the room and the light of {pose}' if place else ''}.",
+        place and f"<Subject 3> is fully preserved: everything around <Subject 1> is what {place} shows, lit by its light.",
         outfit and f"<Subject 4> is transferred to <Subject 1>: every garment that is worn in {outfit}, with its shape, pattern, colours and fabric, fits the body of <Subject 1>. The person, the pose and the place of {outfit} are gone.",
         ending and f"In the new photograph: {ending}")
 
