@@ -1,6 +1,8 @@
 """The LoRA files: which model each one was made for, and how a new one enters the LoRA folder.
 
-The model is read from the list of layers at the beginning of the file. Its name and its folder prove nothing.
+The folder has a level for what a LoRA is for (image, edit, video) and then one for its model: `edit/Qwen 2.1`. The model is
+read from the list of layers at the beginning of the file, the name and the folder of the model prove nothing. Only pictures
+and video of MiniMax H3 have the same layers: there the first level tells them apart.
 """
 from __future__ import annotations
 
@@ -16,7 +18,7 @@ ANY = "any model"
 MAX_HEADER = 64 * 1024 * 1024
 OTHER = "other"  # it is a LoRA, but of a model that no flow uses
 
-# family: (name of the model, size of its attention layers, layers that only it has, names of its folder, best first)
+# family: (name of the model, size of its attention layers, layers that only it has, names of its folder without spaces and signs, best first)
 FAMILIES = {
     "krea": ("Krea 2", {6144}, r"txt_?fusion|text_fusion|attn_w[qkvo]_|attn_to_gate_|(^|_)(?<!transformer_)blocks_\d+_mlp_(gate|up|down)_",
                  ("krea2", "krea")),
@@ -26,12 +28,20 @@ SHARED = r"transformer_blocks_\d+_attn_to_[qkv]_"  # Krea 2 and Qwen Image 2.1 c
 # the flow of a list -> the models that it can have. Which one it has now is in the model nodes.
 STAGES = {"generate": ("krea", "qwen"), "edit": ("qwen", "h3"), "character": ("h3",), "video": ("h3",)}
 CHOICES = [ANY, *STAGES]
+TYPES = {"generate": "image", "edit": "edit", "character": "edit", "video": "video"}  # the flow of a list -> the first level of its folder
+PICTURES = {"h3": ("MiniMax H3 Image", ("minimaxh3image", "h3image"))}  # the models that have another name when they make pictures
 
 _known: dict[tuple, tuple] = {}  # path and question -> (date and size, answer)
 
 
-def model_name(family: str) -> str:
-    return FAMILIES[family][0]
+def model_name(family: str, stage: str = "") -> str:
+    return PICTURES[family][0] if family in PICTURES and stage in TYPES and stage != "video" else FAMILIES[family][0]
+
+
+def kind(name: str) -> str:
+    """What the folder of an installed file says it is for: image, edit, video, or nothing."""
+    first = re.split(r"[\\/]", name)[0].lower()
+    return first if first in TYPES.values() and first != name.lower() else ""
 
 
 def parse(data: bytes) -> dict:
@@ -93,9 +103,9 @@ def listing() -> list[dict]:
     for name in folder_paths.get_filename_list(KIND):
         path = folder_paths.get_full_path(KIND, name)
         try:
-            found.append({"name": name, "family": read(Path(path)) if path else ""})
+            found.append({"name": name, "family": read(Path(path)) if path else "", "type": kind(name)})
         except OSError:
-            found.append({"name": name, "family": ""})
+            found.append({"name": name, "family": "", "type": kind(name)})
     return found
 
 
@@ -109,20 +119,28 @@ def check(names, wanted):
             raise ValueError(f"The LoRA '{name}' does not work here. {why}: remove it from the list or switch it off")
 
 
-def place(model: str) -> Path:
-    """The folder for the LoRAs of a model: the one that is already there, under any LoRA folder of ComfyUI, or a new one."""
+def place(model: str, stage: str) -> Path:
+    """The folder for the LoRAs of a model in a flow, such as `edit/Qwen 2.1`: the one that is already there, or a new one."""
     import folder_paths
 
     roots = [Path(root) for root in folder_paths.get_folder_paths(KIND)]
-    count = lambda folder: sum(1 for _ in folder.rglob("*.safetensors"))
-    if model in FAMILIES:
-        wanted = FAMILIES[model][3]
-        plain = lambda folder: re.sub(r"[^a-z0-9]", "", folder.name.lower())
-        there = [folder for root in roots if root.is_dir() for folder in root.rglob("*") if folder.is_dir() and plain(folder) in wanted]
-        if there:
-            return min(there, key=lambda folder: (wanted.index(plain(folder)), -count(folder), str(folder)))
-    root = max(roots, key=lambda folder: count(folder) if folder.is_dir() else 0)
-    return root / model_name(model) if model in FAMILIES else root
+    count = lambda folder: sum(1 for _ in folder.rglob("*.safetensors")) if folder.is_dir() else 0
+    plain = lambda folder: re.sub(r"[^a-z0-9]", "", folder.name.lower())
+    root = max(roots, key=count)
+    if stage not in TYPES:
+        return root
+    levels = [folder for one in roots if one.is_dir() for folder in one.iterdir() if folder.is_dir()]
+    first = next((folder for folder in levels if folder.name.lower() == TYPES[stage]), root / TYPES[stage])
+    if model not in FAMILIES:
+        return first
+    named = model_name(model, stage), PICTURES[model][1] if model in PICTURES and stage != "video" else FAMILIES[model][3]
+    of_model = lambda folder: [inside for inside in folder.rglob("*") if inside.is_dir() and plain(inside) in named[1]] if folder.is_dir() else []
+    there = of_model(first)
+    if there:
+        return min(there, key=lambda folder: (named[1].index(plain(folder)), -count(folder), str(folder)))
+    # a new folder takes the name that this model has under the other types
+    others = [inside for folder in levels if folder.name.lower() in TYPES.values() for inside in of_model(folder)]
+    return first / (min(others, key=lambda folder: (named[1].index(plain(folder)), str(folder))).name if others else named[0])
 
 
 def installed_name(path: Path) -> str:
@@ -155,10 +173,10 @@ def look(data: bytes, model: str) -> str:
     return found
 
 
-async def add(chunks, title: str, size: int, model: str) -> dict:
+async def add(chunks, title: str, size: int, model: str, stage: str) -> dict:
     """Writes a dropped file in the LoRA folder. It gets its name only when it is complete and right for the model."""
     stem = re.sub(r"[^\w .()\[\]+-]+", "", Path(title).name.removesuffix(".safetensors")).strip(" .")[:120] or "LoRA"
-    folder = await asyncio.to_thread(place, model)
+    folder = await asyncio.to_thread(place, model, stage)
     folder.mkdir(parents=True, exist_ok=True)
     part = folder / f"{stem}.{os.urandom(4).hex()}.part"
     digest = hashlib.sha256()

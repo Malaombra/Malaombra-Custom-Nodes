@@ -6,7 +6,7 @@ import { change, people, personOf, viewsOf } from "./people.js";
 let sheets = {}; // preset -> { group, width, height, faces, views }, as nodes/images/nodes.py has them
 export const learnSheets = (found) => { sheets = found || {}; };
 /** The sheet that the preset of EDIT makes, or nothing with the other presets. */
-export const sheetOf = (maker) => maker && sheets[value(maker, "task")];
+export const sheetOf = (maker, task = value(maker || {}, "task")) => maker && sheets[task];
 
 /** The series that are being made: character and group -> { left, tries }. More of them can wait in the queue. */
 export const underway = new Map();

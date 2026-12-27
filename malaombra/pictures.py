@@ -48,6 +48,14 @@ def resize(image: torch.Tensor, width: int, height: int) -> torch.Tensor:
         image[..., :3].movedim(-1, 1), width, height, "lanczos", "disabled").movedim(1, -1).clamp(0, 1)
 
 
+def cover(image: torch.Tensor, width: int, height: int) -> torch.Tensor:
+    """The picture over the whole new size, never stretched: what is too much falls outside, the same on both sides."""
+    scale = max(width / image.shape[2], height / image.shape[1])
+    wide, tall = max(width, round(image.shape[2] * scale)), max(height, round(image.shape[1] * scale))
+    left, top = (wide - width) // 2, (tall - height) // 2
+    return resize(image, wide, tall)[:, top:top + height, left:left + width]
+
+
 def subject_box(mask: torch.Tensor, threshold: float = 0.5):
     """(left, top, right, bottom) of what the mask keeps, or None when it keeps nothing."""
     solid = mask > threshold

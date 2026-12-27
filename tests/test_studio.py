@@ -488,16 +488,31 @@ class Nodes(unittest.TestCase):
         self.assertEqual(images.InsideMask.execute("empty", vae, given, None, 1.0).result, ("empty",))
         self.assertEqual(list(images.InsideMask.execute("empty", vae, given, None, 0.9).result[0]), ["samples"])
         self.assertEqual(list(images.InsideMask.execute("empty", vae, given, torch.ones(1, 64, 32), 0.5).result[0]), ["samples", "noise_mask"])
+        # a new picture has a size of its own: the first one covers it, and is not stretched
+        wide = torch.zeros(1, 300, 600, 3)
+        wide[:, :, 140:460] = 1
+        for task, given in (("none", [wide]), ("character sheet: face", images.Chosen([wide], {"view": "front"}))):
+            width, height, seen, _, _, denoise = images.EditSize.execute(given, task, "1", images.CUSTOM, "1024 px", 512, 512, None, 0.9).result
+            [latent] = images.InsideMask.execute({"samples": torch.zeros(1, 1, 64, 32)}, vae, seen, None, denoise).result
+            self.assertEqual((latent["samples"].shape, bool(latent["samples"].min() > 0.9)), ((1, width, height), True))
+            self.assertTrue(seen[0] is wide and getattr(seen, "sheet", None) == getattr(given, "sheet", None))
+        # H3 Image makes 32 pixels at a time, so 700 becomes 704 for it: the start has the size that it samples
+        blocks = types.SimpleNamespace(encode=lambda picture: picture.mean(-1)[:, None, 8::16, 8::16])
+        seen = images.EditSize.execute([wide], "none", "1", images.CUSTOM, "1024 px", 1000, 700, None, 0.8).result[2]
+        empty = {"samples": torch.zeros(1, 1, images.h3_side(700) // 16, images.h3_side(1000) // 16)}
+        [latent] = images.InsideMask.execute(empty, blocks, seen, None, 0.8).result
+        self.assertEqual(latent["samples"].shape, empty["samples"].shape)
 
-    def test_less_denoise_counts_only_for_an_edit_of_the_base_picture(self):
+    def test_less_denoise_needs_a_picture_to_start_from(self):
         images = load_nodes("images")
         two = [torch.zeros(1, 1024, 768, 3), torch.zeros(1, 640, 1280, 3)]
         mask = torch.zeros(1, 1024, 768)
         mask[:, 200:300, 200:300] = 1
         denoise = lambda task="none", base="1", shape=images.AUTO, mask=None: images.EditSize.execute(two, task, base, shape, "1536 px", 640, 480, mask, 0.6).result[5]
         self.assertEqual((denoise(), denoise(base="2"), denoise("body swap"), denoise(mask=mask)), (0.6, 0.6, 0.6, 0.6))
-        # these begin a new picture: starting from noise that is not complete would leave them grey
-        self.assertEqual((denoise("all views in one picture"), denoise(base=images.NO_BASE), denoise(shape="1:1 square"), denoise(shape=images.CUSTOM)), (1, 1, 1, 1))
+        self.assertEqual((denoise("all views in one picture"), denoise("character sheet: face"), denoise(shape="1:1 square"), denoise(shape=images.CUSTOM)), (0.6, 0.6, 0.6, 0.6))
+        # without a base it begins from nothing: noise that is not complete would leave it grey
+        self.assertEqual((denoise(base=images.NO_BASE), denoise(base=images.NO_BASE, shape="1:1 square")), (1, 1))
         self.assertEqual(images.EditSize.execute(two, "none", "1", images.AUTO, "1536 px", 640, 480).result[5], 1)
 
     def test_the_piece_around_a_mask(self):
@@ -1142,14 +1157,14 @@ class LoraFiles(unittest.TestCase):
         folder_paths.folder_names_and_paths["loras"] = ([str(self.root)], {".safetensors"})
         folder_paths.filename_list_cache.pop("loras", None)
 
-    def add(self, data, title, stage, size=None):
+    def add(self, data, title, model, size=None, stage="generate"):
         import asyncio
 
         async def chunks():
             for start in range(0, len(data), 50):
                 yield data[start:start + 50]
 
-        return asyncio.run(loras.add(chunks(), title, size or len(data), stage))
+        return asyncio.run(loras.add(chunks(), title, size or len(data), model, stage))
 
     def names(self):
         return sorted(path.relative_to(self.root).as_posix() for path in self.root.rglob("*") if path.is_file())
@@ -1183,7 +1198,20 @@ class LoraFiles(unittest.TestCase):
         self.add(lora_file(QWEN, QWEN[:1] + (4096, 8)), "My style.safetensors", "qwen")
         self.add(lora_file(KREA), "k.safetensors", "krea")
         self.add(lora_file(OLD_QWEN), "o.safetensors", "")
-        self.assertEqual(self.names(), ["Krea 2/k.safetensors", "image/Qwen 2.1/My style (2).safetensors", "image/Qwen 2.1/My style.safetensors", "o.safetensors"])
+        self.assertEqual(self.names(), ["image/Krea 2/k.safetensors", "image/Qwen 2.1/My style (2).safetensors", "image/Qwen 2.1/My style.safetensors", "image/o.safetensors"])
+
+    def test_every_list_has_its_folder(self):
+        for folder in ("Image/Qwen 2.1/turbo", "video/Minimax/turbo", "tatami", "Qwen Image 2.1"):
+            (self.root / folder).mkdir(parents=True)
+        place = lambda model, stage: loras.place(model, stage).relative_to(self.root).as_posix()
+        self.assertEqual((place("qwen", "generate"), place("h3", "video")), ("Image/Qwen 2.1", "video/Minimax"))
+        self.assertEqual(place("qwen", "edit"), "edit/Qwen 2.1")  # the name that it has under image
+        self.assertEqual((place("krea", "generate"), place("h3", "edit"), place("h3", "character")), ("Image/Krea 2", "edit/MiniMax H3 Image", "edit/MiniMax H3 Image"))
+        self.assertEqual((place("", "edit"), place("qwen", ""), place("qwen", None)), ("edit", ".", "."))
+        (self.root / "edit/h3 image").mkdir(parents=True)
+        self.assertEqual(place("h3", "character"), "edit/h3 image")
+        self.assertEqual([loras.kind(name) for name in ("edit\\Qwen 2.1\\a.safetensors", "Video/a.safetensors", "tatami/a.safetensors", "a.safetensors", "edit")], ["edit", "video", "", "", ""])
+        self.assertEqual([loras.model_name("h3", stage) for stage in ("video", "edit", "")], ["MiniMax H3", "MiniMax H3 Image", "MiniMax H3"])
 
     def test_an_interrupted_copy_leaves_nothing(self):
         data = lora_file(KREA)
@@ -1193,7 +1221,7 @@ class LoraFiles(unittest.TestCase):
 
     def test_the_list_refuses_the_wrong_model_when_it_runs(self):
         name = self.add(lora_file(KREA), "k.safetensors", "krea")["name"]
-        self.assertEqual(loras.listing(), [{"name": name, "family": "krea"}])
+        self.assertEqual(loras.listing(), [{"name": name, "family": "krea", "type": "image"}])
         node = load_nodes("studio").StudioLoras
         rows = lambda on: json.dumps([{"name": name, "strength": 0.5, "enabled": on}])
         self.assertEqual(node.execute(rows(True), "generate").result[0], [(name, 0.5)])

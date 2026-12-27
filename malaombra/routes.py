@@ -166,13 +166,14 @@ def register():
 
     @routes.get("/malaombra/studio/loras")
     async def lora_files(request):
-        return await answer(lambda: {"files": loras.listing(), "models": {family: loras.model_name(family) for family in loras.FAMILIES}})
+        return await answer(lambda: {"files": loras.listing(), "models": {family: loras.model_name(family) for family in loras.FAMILIES},
+                                       "pictures": {family: name for family, (name, _) in loras.PICTURES.items()}, "types": loras.TYPES})
 
     @routes.post("/malaombra/studio/loras/open")
     async def lora_folder(request):
         here(request)
         data = await request.json()
-        return await answer(lambda: shelf.reveal(loras.place(data.get("model"))) or {})
+        return await answer(lambda: shelf.reveal(loras.place(data.get("model"), data.get("stage"))) or {})
 
     @routes.post("/malaombra/studio/loras/look")
     async def lora_look(request):
@@ -184,7 +185,7 @@ def register():
         here(request)
         if not request.content_length:
             raise web.HTTPLengthRequired()
-        work = loras.add(request.content.iter_chunked(1 << 20), request.query.get("title", ""), request.content_length, request.query.get("model", ""))
+        work = loras.add(request.content.iter_chunked(1 << 20), request.query.get("title", ""), request.content_length, request.query.get("model", ""), request.query.get("stage", ""))
         try:
             return web.json_response(await work)
         except ValueError as error:

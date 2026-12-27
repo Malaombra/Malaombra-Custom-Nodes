@@ -4,10 +4,11 @@ import { loraModel } from "./models.js";
 
 const LIMIT = 64 * 1024 * 1024; // of the list of layers, that is at the beginning of the file
 const FIRST = { generate: "krea", edit: "qwen", character: "h3", video: "h3" }; // the model of the lists made before each model had its own
-let installed = null; // { files: [{ name, family }], models: { family: name } }
+let installed = null; // { files: [{ name, family, type }], models and pictures: { family: name }, types: { stage: type } }
 const readFiles = () => installed ||= ask("loras").catch((error) => { installed = null; throw error; });
 const isTurbo = (name) => /turbo/i.test(name);
-const short = (name) => name.split(/[\\/]/).pop().replace(/\.safetensors$/, "");
+const last = (name) => name.split(/[\\/]/).pop();
+const short = (name) => last(name).replace(/\.safetensors$/, "");
 const query = (values) => new URLSearchParams(values);
 
 /** The first bytes of a safetensors file: they say which model it was made for, without sending gigabytes. */
@@ -38,7 +39,12 @@ export function setupLoras(node) {
   const write = (rows) => { setValue(node, "rows", JSON.stringify(rows)); refresh(); };
   const tell = (text, kind = "") => { state.textContent = state.title = text; state.className = `mlb-state ${kind}`; };
   const attempt = (action) => async () => { try { await action(); } catch (error) { tell(error.message, "bad"); } };
-  const fits = (file, models) => !models[model()] || !file.family || file.family === model();
+  const nameOf = ({ models, pictures }) => stage() !== "video" && pictures[model()] || models[model()];
+  /** Pictures and video of one model can have the same layers: then the folder says what a file is for. */
+  const fits = (file, { models, types }) => (!models[model()] || !file.family || file.family === model()) && (!file.type || !types[stage()] || (file.type === "video") === (types[stage()] === "video"));
+  const wrongFor = (file, all) => fits(file, all) ? "" : file.family === model() ? `it is for ${file.type === "video" ? "video" : "pictures"}` : `not for ${nameOf(all)}`;
+  /** The files of a list: first those of its own type, and the turbo ones at the end. */
+  const usableIn = (all) => all.files.filter((file) => fits(file, all)).sort((a, b) => isTurbo(a.name) - isTurbo(b.name) || (b.type === all.types[stage()]) - (a.type === all.types[stage()]));
 
   const refresh = async () => {
     follow();
@@ -46,17 +52,21 @@ export function setupLoras(node) {
     if (text === painted) return;
     painted = text;
     const rows = read();
-    let files = [], models = {};
-    try { ({ files, models } = await readFiles()); } catch (error) { painted = null; return tell(error.message, "bad"); }
+    let all;
+    try { all = await readFiles(); } catch (error) { painted = null; return tell(error.message, "bad"); }
     if (painted !== text) return; // changed again while the list was read
-    whose.textContent = models[model()] ? `for ${models[model()]}` : "";
-    const usable = files.filter((file) => fits(file, models)).sort((a, b) => isTurbo(a.name) - isTurbo(b.name));
+    const { files } = all, usable = usableIn(all), types = [...new Set(usable.map((file) => file.type))];
+    /** A file that was moved to another folder is still the same one, when no other has its name. */
+    const moved = (name) => { const same = files.some((file) => file.name === name) ? [] : files.filter((file) => last(file.name) === last(name)); return same.length === 1 ? same[0].name : name; };
+    if (rows.some((row) => moved(row.name) !== row.name)) return write(rows.map((row) => ({ ...row, name: moved(row.name) })));
+    whose.textContent = nameOf(all) ? `for ${nameOf(all)}` : "";
     list.replaceChildren(...(rows.length ? rows.map((row, index) => {
       const edit = (part) => write(rows.map((item, other) => other === index ? { ...item, ...part } : item));
-      const known = files.find((file) => file.name === row.name), wrong = known ? fits(known, models) ? "" : `not for ${models[model()]}` : "not installed";
+      const known = files.find((file) => file.name === row.name), wrong = known ? wrongFor(known, all) : "not installed";
+      const option = (file) => el("option", { value: file.name, title: file.name, textContent: short(file.name), selected: file.name === row.name });
       const name = el("select", { title: wrong ? `${row.name}: ${wrong}` : row.name, on: { change: () => edit({ name: name.value }) } });
       name.append(...(wrong ? [el("option", { value: row.name, textContent: `${short(row.name)} (${wrong})`, selected: true })] : []),
-        ...usable.map((file) => el("option", { value: file.name, title: file.name, textContent: short(file.name), selected: file.name === row.name })));
+        ...(types.length < 2 ? usable.map(option) : types.map((type) => el("optgroup", { label: type ? `${type} folder` : "not in a folder" }, ...usable.filter((file) => file.type === type).map(option)))));
       const strength = el("input", { type: "number", step: 0.05, min: -5, max: 5, value: row.strength, title: "Strength", on: { change: () => edit({ strength: Number(strength.value) || 0 }) } });
       return el("div", { className: `mlb-row${row.enabled ? "" : " off"}${wrong ? " bad" : ""}` },
         el("input", { type: "checkbox", checked: row.enabled, on: { change: () => edit({ enabled: !row.enabled }) } }), name, strength,
@@ -68,8 +78,8 @@ export function setupLoras(node) {
 
   const add = async () => {
     installed = null; // files copied meanwhile are found
-    const { files, models } = await readFiles(), rows = read(), usable = files.filter((file) => fits(file, models) && !isTurbo(file.name));
-    if (!usable.length) return tell(`No LoRA${models[model()] ? ` for ${models[model()]}` : ""} is installed yet: drop a file here`);
+    const all = await readFiles(), rows = read(), usable = usableIn(all).filter((file) => !isTurbo(file.name));
+    if (!usable.length) return tell(`No LoRA${nameOf(all) ? ` for ${nameOf(all)}` : ""} is installed yet: drop a file here`);
     const next = usable.find((file) => !rows.some((row) => row.name === file.name));
     if (!next) return tell("Every installed LoRA is already in the list");
     tell("");
@@ -83,7 +93,7 @@ export function setupLoras(node) {
     try {
       for (const file of files) {
         try {
-          const title = file.name, where = query({ title, model: model() });
+          const title = file.name, where = query({ title, model: model(), stage: stage() });
           tell(`Checking ${title}…`, "work");
           await ask(`loras/look?${where}`, await beginning(file));
           tell(`Copying ${title} · ${Math.max(1, Math.round(file.size / 1e6))} MB…`, "work");
@@ -101,7 +111,7 @@ export function setupLoras(node) {
 
   const box = el("div", { className: "mlb" }, list, state, el("div", { className: "mlb-bar" },
     el("button", { type: "button", className: "main", textContent: "+ Add a LoRA", on: { click: attempt(add) } }),
-    el("button", { type: "button", textContent: "Open folder", title: "The folder of the LoRAs of this list", on: { click: attempt(() => ask("loras/open", { model: model() })) } }), whose));
+    el("button", { type: "button", textContent: "Open folder", title: "The folder of the LoRAs of this list", on: { click: attempt(() => ask("loras/open", { model: model(), stage: stage() })) } }), whose));
   const carries = (event) => [...event.dataTransfer?.types || []].includes("Files");
   const over = (on) => box.classList.toggle("mlb-drop", on);
   box.addEventListener("dragover", (event) => { if (carries(event)) { event.preventDefault(); event.stopPropagation(); over(true); } });

@@ -17,7 +17,7 @@ from .malaombra import area, character as person, faces, library, people, shelf,
 from .malaombra.bridge import run_node
 from .malaombra import loras as lora_files
 from .malaombra.models import FILES, LORAS, apply_loras
-from .malaombra.pictures import SHAPES, board, canvas, crop_square, head_box, parse_colour, place, plain, resize, subject_box
+from .malaombra.pictures import SHAPES, board, canvas, cover, crop_square, head_box, parse_colour, place, plain, resize, subject_box
 
 Models = io.Custom("MALAOMBRA_MODELS")
 Loras = io.Custom("MALAOMBRA_LORAS")
@@ -108,7 +108,7 @@ MOST_PICTURES = 6
 NO_BASE = "none: a new picture"
 BASES = [*(str(number) for number in range(1, MOST_PICTURES + 1)), NO_BASE]
 DENOISE_HELP = ("How much of the base picture is made again. 1: all of it, as the prompt asks. Lower: the result starts from the picture and stays "
-                "closer to it. It counts when the result has the size of the base picture")
+                "closer to it. A new picture starts from the first one")
 BASE_HELP = ("With several pictures: the number of the one to edit. The result has its size, and the model is told to change that one and to take "
              "from the others only what you ask")
 
@@ -119,6 +119,7 @@ class Chosen(list):
     def __init__(self, pictures, sheet=None, roles=()):
         super().__init__(pictures)
         self.sheet, self.roles = sheet, list(roles)
+        self.start = None  # what a new picture starts from with less denoise, when it is not the first one as it is
 
 
 def base_of(count: int, base: str):
@@ -434,11 +435,13 @@ class EditSize(io.ComfyNode):
         if task in person.PRESETS:  # all the pictures show the same person: none of them is the base
             sheet = person.SHEETS[person.PRESETS[task]]
             made = (sheet.width, sheet.height) if shape == AUTO else picture_size(shape, size, width, height)
-            return io.NodeOutput(*made, pictures, None, {}, 1.0)
+            return io.NodeOutput(*made, cls.starting(pictures, made, denoise), None, {}, denoise)
         base = base_of(len(pictures), base)
         pictures = [pictures[place] for place in order_of(len(pictures), base)]
         if shape != AUTO or task in TASK_SHAPES:
-            return io.NodeOutput(*picture_size(TASK_SHAPES[task] if shape == AUTO else shape, size, width, height), pictures, None, {}, 1.0)
+            made = picture_size(TASK_SHAPES[task] if shape == AUTO else shape, size, width, height)
+            denoise = 1.0 if base is None else denoise
+            return io.NodeOutput(*made, cls.starting(pictures, made, denoise), None, {}, denoise)
         picture = pictures[0]
         painted, box = area.over(mask if task == FREE and base is not None else None, picture)
         if not box:
@@ -450,6 +453,14 @@ class EditSize(io.ComfyNode):
         work = work_size(box[2] - box[0], box[3] - box[1])
         pictures[0], inside = area.cut(picture, painted, box, *work)
         return io.NodeOutput(*work, pictures, inside, {"picture": picture, "mask": painted, "box": box}, denoise)
+
+    @staticmethod
+    def starting(pictures, made, denoise):
+        """A new picture has a size of its own: with less denoise the first one covers it, without being stretched. The model still reads it whole."""
+        if denoise < 1:
+            pictures = Chosen(pictures, getattr(pictures, "sheet", None), getattr(pictures, "roles", ()))
+            pictures.start = cover(pictures[0], *made)
+        return pictures
 
 
 class InsideMask(io.ComfyNode):
@@ -468,7 +479,14 @@ class InsideMask(io.ComfyNode):
         if mask is None and denoise >= 1:
             return io.NodeOutput(latent)
         inside = {} if mask is None else {"noise_mask": mask[:, None]}
-        return io.NodeOutput({"samples": vae.encode(pictures[0][..., :3]), **inside})
+        start = getattr(pictures, "start", None)
+        samples = vae.encode((pictures[0] if start is None else start)[..., :3])
+        if start is not None:
+            wanted, made = latent["samples"].shape[-2:], samples.shape[-2:]
+            if wanted != made and all(abs(a - b) <= 1 for a, b in zip(wanted, made)):  # H3 Image works in larger steps: see h3_side
+                step = round(start.shape[1] / made[0])
+                samples = vae.encode(cover(start, wanted[1] * step, wanted[0] * step)[..., :3])
+        return io.NodeOutput({"samples": samples, **inside})
 
 
 class PutBack(io.ComfyNode):

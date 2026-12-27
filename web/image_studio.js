@@ -104,6 +104,7 @@ function keepMask(node, { id, version }, strokes) {
   if (strokes && maker) { // whoever paints a mask wants it to count
     if (presetOf(maker) !== "none") setValue(maker, "task", "none");
     setValue(maker, "shape", "automatic");
+    if (maker.properties?.malaombraFields) maker.properties.malaombraFields.shape = "automatic";
   }
   (node.properties ||= {}).malaombraMasks = Object.fromEntries([...Object.entries(others), ...(strokes ? [[id, { of: version, strokes }]] : [])].slice(-MASKS));
   app.graph.afterChange?.(node); // Ctrl+Z, and the workflow has something to save
@@ -178,16 +179,18 @@ function oneSwitch(node) {
     turn("turbo", true);
   }
 }
-/** The settings of the sampler: what turbo wants, and what a flow starts from without it. */
+/** The settings of the sampler: what turbo wants, what a flow starts from without it, and those of a model that has no turbo. */
 const SAMPLING = ["steps", "cfg", "sampler_name", "scheduler"];
 const TURBO = { krea: [4, 1, "euler", "beta"], qwen: [6, 1, "euler", "simple"] }, SLOW = { krea: [12, 1, "euler", "beta"], qwen: [30, 1, "euler", "simple"] };
+const ALONE = { h3_image: [6, 1, "euler", "simple"] };
 const FIRST = { generate: "krea", edit: "qwen" }; // the model of the settings saved before a flow had more than one
 /**
  * Turning turbo on writes its settings in the fields, turning it off brings back yours. After that they are free to change.
  * Another main model brings its own settings, and those of the one before come back with it.
  */
 function settle(node, flow) {
-  const turbo = Boolean(value(node, "turbo")), kept = (node.properties ||= {}), before = kept.malaombraSamplingFor || FIRST[flow], model = TURBO[modelOf(flow)] ? modelOf(flow) : before;
+  const turbo = Boolean(value(node, "turbo")), kept = (node.properties ||= {}), before = kept.malaombraSamplingFor || FIRST[flow], found = flow === "edit" ? editor() : modelOf(flow);
+  const model = TURBO[found] || ALONE[found] ? found : before;
   const now = () => SAMPLING.map((name) => value(node, name)), changed = model !== before;
   if (node.studioTurning || turbo === Boolean(kept.malaombraWithTurbo) && !changed) return;
   let next;
@@ -195,8 +198,9 @@ function settle(node, flow) {
     const all = kept.malaombraSamplings ||= {}, back = all[model];
     all[before] = { turbo: Boolean(kept.malaombraWithTurbo), now: now(), own: kept.malaombraSampling };
     kept.malaombraSampling = back?.own;
-    next = back?.turbo === turbo ? back.now : turbo ? TURBO[model] : back?.own || SLOW[model];
-  } else {
+    next = ALONE[model] ? back?.now || ALONE[model] : back?.turbo === turbo ? back.now : turbo ? TURBO[model] : back?.own || SLOW[model];
+  } else if (ALONE[model]) return;
+  else {
     if (turbo) kept.malaombraSampling = now();
     next = turbo ? TURBO[model] : kept.malaombraSampling || SLOW[model];
   }
@@ -204,21 +208,43 @@ function settle(node, flow) {
   kept.malaombraSamplingFor = model;
   queueMicrotask(() => SAMPLING.forEach((name, at) => setValue(node, name, next[at]))); // not in the middle of a drawing
 }
-const each = (names, answer) => Object.fromEntries(names.map((name) => [name, answer]));
-/** What H3 Image has no use for, so its fields are not shown: it is made for six steps, without turbo and without a negative prompt. */
-const SWITCHES = ["turbo", "negative", ...SAMPLING];
-/** The two switches and the settings of a flow. H3 Image leaves them as they are, for the model that comes back. */
+/** The two switches and the settings of a flow. */
 function sampling(node, flow) {
-  if (modelOf(flow) === "h3_image") return;
-  oneSwitch(node);
+  if (!(flow === "edit" && withH3())) oneSwitch(node);
   settle(node, flow);
 }
-/** What GENERATE and EDIT have in common. */
-function making(node) {
-  const negative = value(node, "negative"), custom = value(node, "shape") === "width × height";
+const CUSTOM = "width × height", SIZED = ["shape", "size", "width", "height"], sizeOf = (node) => SIZED.map((name) => value(node, name));
+const within = (side) => Math.max(256, Math.min(4096, near16(side)));
+/**
+ * Shape, long side, width and height say the same thing, so none of them is ever locked: whoever writes a width or a height
+ * gets that size, and a new long side keeps the proportions. Width and height always show what the shape gives. `like` is the
+ * picture whose size the result has, if any.
+ */
+function followSize(node, like) {
+  const now = sizeOf(node), last = node.studioSize || now;
+  node.studioSize = now;
+  if (node.studioSizing) return;
+  const [shape, size, width, height] = now, moved = (name) => now[SIZED.indexOf(name)] !== last[SIZED.indexOf(name)], next = {};
+  const of = (wide, tall, scale = 1) => { [next.width, next.height] = [wide, tall].map((side) => within(side * scale)); };
+  const long = (wide, tall) => of(wide, tall, parseInt(size) / Math.max(wide, tall));
+  if (!moved("shape") && (moved("width") || moved("height"))) next.shape = CUSTOM;
+  else if (!moved("shape") && moved("size") && shape === CUSTOM) long(width, height);
+  else if (!moved("shape") && moved("size") && like) { next.shape = CUSTOM; long(like.width, like.height); }
+  else if (shape !== CUSTOM) { if (like) of(like.width, like.height); else [next.width, next.height] = pixels(node, shape) || [width, height]; }
+  const changed = Object.entries(next).filter(([name, one]) => value(node, name) !== one);
+  if (!changed.length) return;
+  node.studioSizing = true;
+  queueMicrotask(() => { // not in the middle of a drawing
+    for (const [name, one] of changed) setValue(node, name, one);
+    node.studioSize = sizeOf(node);
+    node.studioSizing = false;
+  });
+}
+/** What GENERATE and EDIT do not use now. It is not shown; what is shown can always be changed. */
+function unused(node) {
+  const negative = Boolean(value(node, "negative")), h3 = widget(node, "task") && withH3();
   // a workflow from before 2026-12-27 has one cfg for both
-  return { off: { turbo: false, negative: false, steps: false, cfg: negative && Boolean(widget(node, "negative_strength")), sampler_name: false, scheduler: false, width: !custom, height: !custom, size: custom },
-    hidden: { ...each(SWITCHES, false), negative_prompt: !negative, negative_strength: !negative } };
+  return { turbo: h3, negative: h3, negative_prompt: h3 || !negative, negative_strength: h3 || !negative, cfg: !h3 && negative && Boolean(widget(node, "negative_strength")) };
 }
 /** The button that writes a template in the prompt, for the model of that flow. With a preset the template is the text of the preset. */
 const TEMPLATES = {
@@ -240,35 +266,50 @@ const TEMPLATES = {
 const MOST = 100;
 /** How many pictures the button of a flow makes, one after the other. */
 const batchOf = (maker) => Math.max(1, Math.min(MOST, Math.round(Number(maker && value(maker, "batch")) || 1)));
-/** A character sheet writes in `batch` how many pictures it has, and after it your number comes back. It is free to change. */
-function followSheet(node) {
-  if (!widget(node, "batch")) return;
-  const sheet = sheetOf(node), group = sheet?.group || "", kept = (node.properties ||= {}), before = kept.malaombraBatchFor || "";
-  if (group === before) return;
-  if (!before) kept.malaombraBatch = batchOf(node);
-  kept.malaombraBatchFor = group;
-  const next = sheet ? sheet.views.length : kept.malaombraBatch || 1;
-  queueMicrotask(() => { setValue(node, "batch", next); resultOf("edit")?.studioRefresh?.(); }); // not in the middle of a drawing
+/** The fields that a preset fills, for what it makes. They stay free to change, and yours come back after it. */
+const FILLED = ["shape", "size", "width", "height", "batch", "denoise"];
+function filledBy(node, task) {
+  const sheet = sheetOf(node, task);
+  if (!sheet) return ownShapes[task] && { shape: ownShapes[task], denoise: 1 };
+  const { width, height, views } = sheet, far = (size) => Math.abs(parseInt(size) - Math.max(width, height));
+  const size = [...widget(node, "size").options.values].sort((a, b) => far(a) - far(b))[0]; // the nearest of the list
+  return { shape: CUSTOM, size, width, height, batch: views.length, denoise: 1 };
+}
+function fillFields(node) {
+  if (!Object.keys(presets()).length) return;
+  const task = value(node, "task"), kept = (node.properties ||= {}), before = kept.malaombraFieldsFor ?? "none";
+  kept.malaombraFieldsFor = task;
+  if (before === task) return;
+  const now = () => Object.fromEntries(FILLED.map((name) => [name, value(node, name)]));
+  if (!filledBy(node, before) || !kept.malaombraFields) kept.malaombraFields = now();
+  if (kept.malaombraBatchFor && kept.malaombraBatch) kept.malaombraFields.batch = kept.malaombraBatch; // saved before 2026-12-27 with a sheet on
+  delete kept.malaombraBatchFor;
+  const own = kept.malaombraFields, made = filledBy(node, task), next = { ...own, ...made };
+  node.studioSizing = true;
+  queueMicrotask(() => { // not in the middle of a drawing
+    for (const name of FILLED) if (next[name] !== undefined) setValue(node, name, next[name]);
+    node.studioSize = sizeOf(node); // these were not written by hand
+    node.studioSizing = false;
+    resultOf("edit")?.studioRefresh?.();
+  });
 }
 /** Which fields of a flow act now. The others are grey, or not shown at all. */
 const RULES = {
   generate(node) {
     TEMPLATES.generate(node);
     sampling(node, "generate");
-    return making(node);
+    followSize(node);
+    return { hidden: unused(node) };
   },
   edit(node) {
     TEMPLATES.edit(node);
     fillPrompt(node);
-    followSheet(node);
+    fillFields(node);
     sampling(node, "edit");
-    const { off, hidden } = making(node), bare = each([...SWITCHES, "negative_prompt", "negative_strength"], true);
-    if (sheetOf(node)) return { off: { ...off, size: off.size || value(node, "shape") === "automatic", denoise: true, base: true }, hidden: bare };
-    off.size ||= !editShape(node);
-    // only an edit of the base picture can start from it: `EditSize` in nodes/images/nodes.py
-    off.denoise = Boolean(editShape(node)) || entering > 1 && !/^\d/.test(value(node, "base"));
-    off.base = entering < 2 || (presetOf(node) !== "none" && Boolean(editShape(node)));
-    return { off, hidden: withH3() ? bare : hidden };
+    const { items } = going("edit"), base = baseOf(items);
+    followSize(node, !editShape(node) && (sheetOf(node) || base || items[0]));
+    // with one picture there is nothing to choose, and a sheet uses them all; without a base there is nothing to start from
+    return { hidden: { ...unused(node), base: entering < 2 || Boolean(sheetOf(node)), denoise: !sheetOf(node) && entering > 1 && !base } };
   },
   upscale(node) {
     const creative = String(value(node, "method")).startsWith("creative");
@@ -277,8 +318,9 @@ const RULES = {
   background: (node) => ({ off: { colour: Boolean(value(node, "transparent")), margin: !value(node, "crop") } }),
   character(node) {
     TEMPLATES.character(node);
-    const shape = value(node, "shape"), given = sent("character").map(roleOf), like = shape === "automatic" && given.includes("photo"), custom = shape === "width × height";
-    return { off: { size: like || custom, width: !custom, height: !custom, denoise: !like, clothes: given.includes("outfit") } };
+    const given = sent("character"), photo = value(node, "shape") === "automatic" && given.find((one) => roleOf(one) === "photo");
+    followSize(node, photo);
+    return { hidden: { denoise: !photo, clothes: given.some((one) => roleOf(one) === "outfit") } };
   },
 };
 const RULED = { generate: "turbo", edit: "turbo", upscale: "up_to", background: "transparent", character: "clothes" }; // a field that only the node of that flow has
@@ -891,7 +933,7 @@ function setupInput(node) {
   /** One picture at a time, with its number: the order of the selection, that is also its name in the prompt. */
   const card = (items, flow) => {
     const item = items[at], many = items.length > 1, maker = many && flow === "edit" && owner("edit", "base");
-    const base = maker && !RULES.edit(maker).off.base ? baseAt(items) : null;
+    const base = maker && !RULES.edit(maker).hidden.base ? baseAt(items) : null;
     const mine = flow === "edit" && at === baseAt(items), strokes = mine && maskOf(items);
     const box = el("div", { className: "mlb-goes", title: `${item.id}\nClick: shows it in the Image Studio`, on: { click: () => { const studio = find(STUDIO); show(studio, item.id); visit(studio, false); } } },
       el("img", { src: smallUrl(item), draggable: false }), ...(strokes ? [maskSheet(item, strokes)] : []), ...(!many ? [] : [
