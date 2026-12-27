@@ -21,9 +21,13 @@
 .mlb-block b { top:0; } .mlb-block small { bottom:0; }
 .mlb-block i { position:absolute; top:0; right:0; bottom:0; width:8px; cursor:ew-resize; background:#fff2; }
 @keyframes mlb-pulse { to { border-color:#f0c35a; } }
-.mlb-rows { flex:1 1 auto; display:flex; flex-direction:column; gap:4px; overflow-y:auto; } .mlb-rows em { color:#888; }
-.mlb-row { display:flex; align-items:center; gap:5px; } .mlb-row select { flex:1 1 0; min-width:0; text-overflow:ellipsis; }
-.mlb-row.off { opacity:.5; } .mlb-row.bad select { border-color:#c0564b; color:#ef8a80; }
+.mlb-rows { flex:1 1 0; min-height:0; display:flex; flex-direction:column; gap:3px; padding-right:2px; overflow-y:auto; scrollbar-gutter:stable; } .mlb-rows em { flex:none; color:#888; }
+.mlb-bar.mlb-find input[type=text] { flex:1 1 0; } .mlb-tabs[hidden] { display:none; } .mlb-tabs button { flex:1 1 0; }
+.mlb-lora { flex:none; border:1px solid #444; border-left:3px solid #555; border-radius:5px; background:#262626; } .mlb-lora.on { border-left-color:#5fb878; background:#22352a; } .mlb-lora.bad { border-left-color:#c0564b; }
+.mlb-top { display:flex; align-items:center; gap:5px; padding:2px 4px 2px 0; } .mlb-lora:not(.on) .mlb-name { color:#aaa; } .mlb-lora.on .mlb-name { font-weight:bold; } .mlb-lora.bad .mlb-name { color:#ef8a80; }
+.mlb button.mlb-name { flex:1 1 0; min-width:0; border:0; background:none; text-align:left; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; } .mlb-name::before { content:"▸"; display:inline-block; width:14px; color:#999; } .mlb-lora.open .mlb-name::before { content:"▾"; }
+.mlb-inside { display:flex; align-items:flex-start; gap:10px; padding:4px 6px 6px 23px; } .mlb-inside[hidden] { display:none; } .mlb-inside label { flex:none; padding-top:5px; cursor:pointer; white-space:nowrap; }
+.mlb-inside textarea { flex:1 1 0; min-width:0; min-height:40px; padding:4px 6px; border:1px solid #555; border-radius:5px; background:#1d1d1d; color:#eee; font:inherit; resize:vertical; }
 .mlb.mlb-drop { outline:2px dashed #7db7f5; outline-offset:-2px; background:#4f8fd633; }
 /* image studio */
 .mlb input[type=text] { width:100%; min-height:24px; padding:2px 6px; border:1px solid #555; border-radius:5px; background:#1d1d1d; color:#eee; font:inherit; }

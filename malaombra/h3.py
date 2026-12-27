@@ -11,6 +11,7 @@ import torch
 from . import cast as casting
 from . import takes
 from .bridge import has_node, run_node
+from . import triggers
 from .models import apply_loras, release_text, release_video_memory
 from .pictures import canvas, resize
 
@@ -147,6 +148,7 @@ class Shot:
         self.lengths = clip_lengths(settings["seconds"], self.flow)
         self.texts = casting.split_parts(settings["prompt"], len(self.lengths))
         self.loras = [*project.get("loras", []), *(settings.get("loras") or [])]
+        self.words = triggers.of(self.loras)
         self.sizes = {TEST: canvas(project["shape"], TEST_AREAS[project["test_size"]]),
                       FINAL: canvas(project["shape"], FINAL_AREA)}
         self._check()
@@ -180,6 +182,8 @@ class Shot:
             values.append(self._previous_key(quality))
         if quality == FINAL:
             values.append([project["final_steps"], project["final_strength"], project["output"]])
+        if self.words:  # without them a take keeps the key that it had before LoRAs had words
+            values.append(self.words)
         return takes.fingerprint(quality, values)
 
     # -- conditioning ----------------------------------------------------------
@@ -206,6 +210,7 @@ class Shot:
         project = self.project
         if not self.uses_references:
             prompt = casting.frame_prompt(project, text, project["references"], first is not None, last is not None)
+            prompt = triggers.written(prompt, self.loras)
             return run_node(
                 "MiniMaxH3ImageToVideo", clip=clip, vae=vae, prompt=prompt, width=width, height=height, length=length,
                 first_frame=None if first is None else cover(first, width, height),
@@ -214,6 +219,7 @@ class Shot:
         pictures = [item["image"] for item in self.references]
         prompt = casting.reference_prompt(project, text, self.references, sound=audio is not None, swap=self.swap,
                                           starts_from_frame=first is not None and not self.swap)
+        prompt = triggers.written(prompt, self.loras)
         self.prompt, self.pictures = prompt, len(pictures)
         inputs = {"ref_images": {f"ref_image_{i}": picture for i, picture in enumerate(pictures)},
                   "ref_audios": {} if audio is None else {"ref_audio_0": audio}}

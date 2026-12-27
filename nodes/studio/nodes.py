@@ -7,7 +7,8 @@ import folder_paths
 from comfy_api.latest import InputImpl, io
 
 from .malaombra import cast as casting
-from .malaombra import h3, library, loras, takes
+from .malaombra import h3, library, loras, takes, triggers
+from .malaombra.loras import read_loras
 from .malaombra.models import FILES, ModelStore, file_family
 from .malaombra.pictures import SHAPES
 
@@ -24,18 +25,21 @@ MAIN = [
     ("edit_model", "diffusion_models", "qwen_image_2.1 int8", "Edit", "Pictures from other pictures, with Qwen Image 2.1 or MiniMax H3 Image. Its text encoder, VAE, LoRAs and turbo follow by themselves"),
     ("h3_reference_model", "diffusion_models", "h3 ref2va", "Video from references", "Video from reference pictures, and character swap"),
     ("h3_frames_model", "diffusion_models", "h3 fl2va", "Video from frames", "Video from the first and the last frame"),
-    ("character_model", "diffusion_models", "h3 image", "Character", "New photos of the same person, with MiniMax H3 Image: it follows many pictures together")]
+    ("character_model", "diffusion_models", "h3 image", "Character", "New photos of the same person, with MiniMax H3 Image: it follows many pictures together"),
+    ("detailer_model", "diffusion_models", "krea2_turbo fp8", "Detailer", "The second pass over a finished picture, with Krea 2")]
 TEXT = [
     ("krea_text", "text_encoders", "qwen3vl_4b fp8", "Generate", "Reads the prompts of GENERATE. It follows the main model of Generate"),
     ("edit_text", "text_encoders", "qwen3vl_8b", "Edit", "Reads the prompts and pictures of EDIT. It follows the main model of Edit"),
     ("h3_text", "text_encoders", "minimax_h3 nvfp4", "Video", "Reads the prompts and pictures of the video"),
-    ("character_text", "text_encoders", "minimax_h3 nvfp4", "Character", "Reads the prompt and the pictures of CHARACTER. It follows the main model of Character")]
+    ("character_text", "text_encoders", "minimax_h3 nvfp4", "Character", "Reads the prompt and the pictures of CHARACTER. It follows the main model of Character"),
+    ("detailer_text", "text_encoders", "qwen3vl_4b fp8", "Detailer", "Reads the prompt of the DETAILER. It follows the main model of Detailer")]
 VAES = [
     ("krea_vae", "vae", "qwen_image_vae", "Generate", "Turns the work of GENERATE into a picture. It follows the main model of Generate"),
     ("edit_vae", "vae", "qwen_image_2.1_vae", "Edit", "Turns the work of EDIT into a picture. It follows the main model of Edit"),
     ("h3_video_vae", "vae", "h3_video_vae", "Video, frames", "Turns the work of the video model into frames"),
     ("h3_audio_vae", "vae", "h3_audio_vae", "Video, sound", "Turns the work of the video model into sound"),
-    ("character_vae", "vae", "h3_image", "Character", "Turns the work of CHARACTER into a picture. It follows the main model of Character")]
+    ("character_vae", "vae", "h3_image", "Character", "Turns the work of CHARACTER into a picture. It follows the main model of Character"),
+    ("detailer_vae", "vae", "qwen_image_vae", "Detailer", "Opens and closes the pictures of the DETAILER. It follows the main model of Detailer")]
 TOOLS = [
     ("qwen_turbo", "loras", "qwen-image-2.1 turbo 6step", "Turbo of Qwen Image", "LoRA of the turbo switch, wherever Qwen Image 2.1 works. Krea 2 Turbo needs none, H3 Image has its own six steps"),
     ("h3_reference_turbo", "loras", "h3_ref2v_turbo_8step", "Turbo of the video, references", "LoRA of the test takes made from references"),
@@ -99,33 +103,34 @@ class StudioTools(ModelFiles):
     ABOUT = "The turbo LoRAs behind the turbo switches, and the small models of the tools."
 
 
-def read_loras(rows: str, installed: list) -> list[tuple[str, float]]:
-    """The active LoRAs of a list, in order. A file that is gone is an error: the result would silently change."""
-    chosen = [(str(row["name"]), float(row.get("strength", 1.0))) for row in json.loads(rows or "[]")
-              if row.get("name") and row.get("enabled", True) and float(row.get("strength", 1.0))]
-    gone = next((name for name, _ in chosen if name not in installed), None)
-    if gone:
-        raise ValueError(f"The LoRA '{gone}' is no longer installed: remove it from the list or switch it off")
-    return chosen
-
-
 class StudioLoras(io.ComfyNode):
     @classmethod
     def define_schema(cls):
         return io.Schema(
             node_id="MalaombraStudioLoras", display_name="LoRA List", category=CATEGORY,
-            description="Any number of LoRAs for one flow. Each main model has its own list, that comes back with it. Drop a safetensors file on it to install and add it. The turbo LoRAs are not added here.",
+            description="Every installed LoRA that goes with the main model of a flow: open one to switch it on and to write its trigger words, that go in the prompt by themselves. Each main model has its own list, that comes back with it. Drop a safetensors file on it to install it. The turbo LoRAs are not here.",
             inputs=[
                 Loras.Input("more", optional=True, tooltip="Another list, applied before this one"),
                 io.Combo.Input("stage", options=loras.CHOICES, default=loras.ANY, tooltip="The flow these LoRAs are for. Files made for a model that it does not have are refused"),
-                io.String.Input("rows", default="[]", advanced=True, tooltip="The list, as the panel writes it: name, strength and enabled of each LoRA")],
+                io.String.Input("rows", default="[]", advanced=True, tooltip="The list, as the panel writes it: name, strength and enabled of each LoRA that was touched"),
+                io.String.Input("others", default="{}", optional=True, advanced=True, tooltip="The same for the other models that this flow works with, as the panel writes it")],
             outputs=[Loras.Output(display_name="loras")])
 
+    @staticmethod
+    def chosen(rows) -> list:
+        return read_loras(rows, folder_paths.get_filename_list("loras"))
+
     @classmethod
-    def execute(cls, rows="[]", stage=loras.ANY, more=None) -> io.NodeOutput:
-        chosen = read_loras(rows, folder_paths.get_filename_list("loras"))
+    def fingerprint_inputs(cls, rows="[]", others="{}", **_):
+        """The trigger words are not in the workflow: a prompt made before they changed must not come back."""
+        names = [str(row.get("name")) for part in (json.loads(rows or "[]"), *json.loads(others or "{}").values()) for row in part if row.get("enabled", True)]
+        return json.dumps(triggers.listing(names))
+
+    @classmethod
+    def execute(cls, rows="[]", stage=loras.ANY, more=None, others="{}") -> io.NodeOutput:
+        chosen = cls.chosen(rows)
         loras.check([name for name, _ in chosen], loras.STAGES.get(stage, ()))
-        return io.NodeOutput([*(more or []), *chosen])
+        return io.NodeOutput(loras.joined(more, chosen, json.loads(others or "{}")))
 
 
 class SceneReferences(io.ComfyNode):

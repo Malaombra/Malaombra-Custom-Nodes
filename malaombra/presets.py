@@ -1,37 +1,19 @@
 """The presets of EDIT as the user changed them: a small file in the folder of the Image Studio, the same for every workflow."""
 from __future__ import annotations
 
-import json
-import logging
-import os
 import re
-import threading
 
-from . import shelf
+from .kept import Kept
 
 FILE = "presets.json"
 FIELDS = {"shape": str, "size": str, "width": int, "height": int, "batch": int, "denoise": (int, float)}
 LONGEST = 20000  # letters
-_lock = threading.Lock()
-
-
-def _read() -> dict:
-    try:
-        data = json.loads((shelf.root() / FILE).read_text("utf-8"))
-    except FileNotFoundError:
-        return {}
-    if not isinstance(data, dict) or not all(isinstance(one, dict) and isinstance(one.get("texts") or {}, dict) for one in data.values()):
-        raise ValueError("not a list of presets")
-    return data
+_kept = Kept(FILE, "presets", lambda one: isinstance(one.get("texts") or {}, dict))
 
 
 def changed() -> dict:
     """preset -> { texts: { model: text }, fields: { name: value } }, or { removed: true }. Only for the presets that were changed."""
-    try:
-        return _read()
-    except (OSError, ValueError) as error:
-        logging.warning("Image Studio: %s cannot be read, the presets are the original ones: %s", FILE, error)
-        return {}
+    return _kept.read()
 
 
 def texts_of(preset: str) -> list[str]:
@@ -56,17 +38,4 @@ def remove(preset) -> dict:
 def _write(preset, entry: dict) -> dict:
     if not isinstance(preset, str) or not re.fullmatch(r"[^\x00-\x1f]{1,80}", preset) or preset == "none":
         raise ValueError("Not a preset of EDIT")
-    with _lock:
-        try:
-            kept = _read()
-        except ValueError:
-            raise ValueError(f"The file {FILE} of the Image Studio folder is damaged: correct it or delete it, then save again") from None
-        kept.pop(preset, None)
-        if entry:
-            kept[preset] = entry
-        path = shelf.root() / FILE
-        path.parent.mkdir(parents=True, exist_ok=True)
-        half = path.with_suffix(".part")  # whole or not at all
-        half.write_text(json.dumps(kept, ensure_ascii=False, indent=1), "utf-8")
-        os.replace(half, path)
-    return kept
+    return _kept.write(preset, entry)

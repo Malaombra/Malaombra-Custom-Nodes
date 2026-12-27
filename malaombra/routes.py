@@ -7,7 +7,7 @@ from pathlib import Path
 import re
 import shutil
 
-from . import faces, gallery, loras, models, people, presets, shelf
+from . import faces, gallery, loras, models, people, presets, shelf, triggers
 from .takes import FOLDER
 
 SAVED = "MiniMax Studio"
@@ -179,6 +179,12 @@ def register():
     async def lora_files(request):
         return await answer(lambda: {"files": loras.listing(), "models": {family: loras.model_name(family) for family in loras.FAMILIES},
                                        "pictures": {family: name for family, (name, _) in loras.PICTURES.items()}, "types": loras.TYPES})
+
+    @routes.post("/malaombra/studio/loras/words")
+    async def lora_words(request):
+        here(request)
+        data = await request.json()
+        return await answer(lambda: {"words": triggers.save(data.get("name"), data.get("words"))})
 
     @routes.post("/malaombra/studio/loras/open")
     async def lora_folder(request):

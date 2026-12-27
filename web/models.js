@@ -1,24 +1,29 @@
 /**
  * The nodes that choose the model files. Every row has a button that opens the folder of its file, and the lists are read
- * again when a file was added. The models of GENERATE and EDIT are chosen once, in Main Models: text encoder and VAE follow.
+ * again when a file was added. The models of the picture flows are chosen once, in Main Models: text encoder and VAE follow.
  */
 import { app } from "../../scripts/app.js";
 import { ask, find, setValue, value, widget } from "./common.js";
 import { ICONS, rowButtons } from "./row.js";
+import { readLorasAgain } from "./loras.js";
 
-const MAIN = "MalaombraStudioModels", FIELD = { generate: "krea_model", edit: "edit_model", character: "character_model" };
+const MAIN = "MalaombraStudioModels", FIELD = { generate: "krea_model", edit: "edit_model", character: "character_model", detailer: "detailer_model" };
 const FOLLOWERS = { krea_text: ["generate", "MalaombraStudioTextEncoders"], krea_vae: ["generate", "MalaombraStudioVaes"],
   edit_text: ["edit", "MalaombraStudioTextEncoders"], edit_vae: ["edit", "MalaombraStudioVaes"],
-  character_text: ["character", "MalaombraStudioTextEncoders"], character_vae: ["character", "MalaombraStudioVaes"] };
-const KEPT = { generate: "malaombraGenerate", edit: "malaombraEdit", character: "malaombraCharacter" };
-const LORAS = { krea: "krea", qwen: "qwen", h3_image: "h3" }; // model -> the model of its LoRAs, as in malaombra/models.py
+  character_text: ["character", "MalaombraStudioTextEncoders"], character_vae: ["character", "MalaombraStudioVaes"],
+  detailer_text: ["detailer", "MalaombraStudioTextEncoders"], detailer_vae: ["detailer", "MalaombraStudioVaes"] };
+const KEPT = { generate: "malaombraGenerate", edit: "malaombraEdit", character: "malaombraCharacter", detailer: "malaombraDetailer" };
+export const LORAS = { krea: "krea", qwen: "qwen", h3_image: "h3" }; // model -> the model of its LoRAs, as in malaombra/models.py
 const kinds = {}; // field -> { file: its model }, as malaombra/models.py read them
 
 const kindOf = (field, file) => kinds[field]?.[file];
 /** The model that a flow uses now: "krea", "qwen", "h3_image", or nothing when no file is chosen. */
 export const modelOf = (flow) => { const main = find(MAIN); return main && kindOf(FIELD[flow], value(main, FIELD[flow])); };
-/** The model that the LoRAs of a flow have to be for, or nothing when nobody can tell. */
-export const loraModel = (flow) => flow === "video" ? "h3" : LORAS[modelOf(flow)] || "";
+/**
+ * The models that the LoRAs of a list have to be for, that of its own flow first: nothing when nobody can tell. The list of
+ * EDIT is also that of CHARACTER, that can work with another model.
+ */
+export const loraModels = (stage) => stage === "video" ? ["h3"] : [...new Set([LORAS[modelOf(stage)] || "", ...(stage === "edit" ? [LORAS[modelOf("character")]] : [])])].filter((model, at) => model || !at);
 
 function follow() {
   for (const [field, [flow, type]] of Object.entries(FOLLOWERS)) {
@@ -39,12 +44,19 @@ const folderButtons = (nodeType, folders) => rowButtons(nodeType.prototype, (nod
   press: () => ask("models/open", { folder, name: value(node, field) }).catch((error) => app.extensionManager.toast.add({ severity: "error", summary: "The folder did not open", detail: error.message, life: 5000 })),
 }]])));
 
-let stamp = null;
-/** A model file that was added while the page was open appears in the lists, without the R key. */
+const LOOK = 5000; // milliseconds between two looks at the folders
+let stamp = null, moving = null;
+/** A model file that was added while the page was open appears in the lists by itself, once it is complete. */
 async function readAgain() {
-  const now = await ask("models").then((answer) => answer.stamp, () => null), before = stamp;
-  if (now) stamp = now;
-  if (now && before && now !== before) await app.refreshComboInNodes();
+  if (document.visibilityState !== "visible") return;
+  const now = await ask("models").then((answer) => answer.stamp, () => null);
+  if (!now || now === stamp) { moving = null; return; }
+  if (stamp && moving !== now) { moving = now; return; } // it is still being copied, perhaps: the next look tells
+  const first = !stamp;
+  [stamp, moving] = [now, null];
+  if (first) return;
+  await app.refreshComboInNodes();
+  readLorasAgain();
 }
 
 app.registerExtension({
@@ -75,5 +87,6 @@ app.registerExtension({
     setInterval(follow, 1500); // also for a workflow that was just opened
     readAgain();
     window.addEventListener("focus", readAgain);
+    setInterval(readAgain, LOOK);
   },
 });

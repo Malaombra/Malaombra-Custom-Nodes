@@ -26,12 +26,52 @@ FAMILIES = {
     "h3": ("MiniMax H3", {5376, 7168}, r"attn_(qkv|out)_proj_|adaln_proj_|blocks_\d+_mlp_fc[12]_", ("minimax", "minimaxh3", "h3"))}
 SHARED = r"transformer_blocks_\d+_attn_to_[qkv]_"  # Krea 2 and Qwen Image 2.1 can both be written so: the size tells them apart
 # the flow of a list -> the models that it can have. Which one it has now is in the model nodes.
-STAGES = {"generate": ("krea", "qwen"), "edit": ("qwen", "h3"), "character": ("h3",), "video": ("h3",)}
+STAGES = {"generate": ("krea", "qwen"), "edit": ("qwen", "h3"), "detailer": ("krea",), "video": ("h3",)}
 CHOICES = [ANY, *STAGES]
-TYPES = {"generate": "image", "edit": "edit", "character": "edit", "video": "video"}  # the flow of a list -> the first level of its folder
+TYPES = {"generate": "image", "edit": "edit", "detailer": "image", "video": "video"}  # the flow of a list -> the first level of its folder
 PICTURES = {"h3": ("MiniMax H3 Image", ("minimaxh3image", "h3image"))}  # the models that have another name when they make pictures
 
 _known: dict[tuple, tuple] = {}  # path and question -> (date and size, answer)
+
+
+class LoraList(list):
+    """The active LoRAs of a list node, as (name, strength). EDIT may work with one model and CHARACTER with another: `others` has the lists of the other models."""
+
+    def __init__(self, chosen=(), others=None):
+        super().__init__(chosen)
+        self.others = dict(others or {})  # family -> its rows, as the panel writes them
+
+
+def read_loras(rows: str, installed: list) -> list[tuple[str, float]]:
+    """The active LoRAs of a list, in order. A file that is gone is an error: the result would silently change."""
+    chosen = [(str(row["name"]), float(row.get("strength", 1.0))) for row in json.loads(rows or "[]")
+              if row.get("name") and row.get("enabled", True) and float(row.get("strength", 1.0))]
+    gone = next((name for name, _ in chosen if name not in installed), None)
+    if gone:
+        raise ValueError(f"The LoRA '{gone}' is no longer installed: switch it off in its list")
+    return chosen
+
+
+def for_model(chosen, wanted: str) -> list[tuple[str, float]]:
+    """The LoRAs of a list that are for this model. One made for another model is an error."""
+    import folder_paths
+
+    others = getattr(chosen, "others", {})
+    found = read_loras(json.dumps(others[wanted]), folder_paths.get_filename_list(KIND)) if wanted in others else list(chosen or [])
+    check([name for name, _ in found], [wanted])
+    return found
+
+
+def joined(more, chosen, others: dict) -> LoraList:
+    """A list after another one, for every model. The other one may be of a flow with other models: then what it has for them is in its active rows."""
+    first = getattr(more, "others", {})
+
+    def rows(model):
+        if model in first:
+            return first[model]
+        return [{"name": name, "strength": strength, "enabled": True} for name, strength in more or [] if fits(name, model)]
+
+    return LoraList([*(more or []), *chosen], {model: [*rows(model), *others.get(model, [])] for model in {**first, **others}})
 
 
 def model_name(family: str, stage: str = "") -> str:
@@ -97,15 +137,19 @@ def refusal(found: str, wanted) -> str:
 
 
 def listing() -> list[dict]:
+    """Every installed LoRA: its model, what its folder says it is for, and its trigger words."""
     import folder_paths
+    from . import triggers
 
-    found = []
-    for name in folder_paths.get_filename_list(KIND):
+    names, found = folder_paths.get_filename_list(KIND), []
+    about = triggers.listing(names)
+    for name in names:
         path = folder_paths.get_full_path(KIND, name)
         try:
-            found.append({"name": name, "family": read(Path(path)) if path else "", "type": kind(name)})
+            made_for = read(Path(path)) if path else ""
         except OSError:
-            found.append({"name": name, "family": "", "type": kind(name)})
+            made_for = ""
+        found.append({"name": name, "family": made_for, "type": kind(name), **about[name]})
     return found
 
 
@@ -116,7 +160,15 @@ def check(names, wanted):
         path = folder_paths.get_full_path(KIND, name)
         why = refusal(read(Path(path)), wanted) if path else ""
         if why:
-            raise ValueError(f"The LoRA '{name}' does not work here. {why}: remove it from the list or switch it off")
+            raise ValueError(f"The LoRA '{name}' does not work here. {why}: switch it off")
+
+
+def fits(name: str, model: str) -> bool:
+    try:
+        check([name], [model])
+        return True
+    except ValueError:
+        return False
 
 
 def place(model: str, stage: str) -> Path:

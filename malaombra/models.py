@@ -23,6 +23,7 @@ FLOWS = {
     "generate": {"unet": "krea_model", "clip": "krea_text", "vae": "krea_vae"},
     "edit": {"unet": "edit_model", "clip": "edit_text", "vae": "edit_vae"},
     "character": {"unet": "character_model", "clip": "character_text", "vae": "character_vae"},
+    "detailer": {"unet": "detailer_model", "clip": "detailer_text", "vae": "detailer_vae"},
     "h3": {"clip": "h3_text", "vae": "h3_video_vae"},
 }
 CLIP_TYPES = {"krea": "krea2", "qwen": "qwen_image", "h3_image": "minimax", "h3": "minimax"}
@@ -40,10 +41,11 @@ _LAYERS = {
     "h3_image": ({"video_patch_proj.weight", "condition_proj.weight"}, {"audio_patch_proj.weight"})}
 # For the other files, and for a main model that cannot be read: field -> family -> what the names of its files contain.
 _QWEN, _QWEN_TEXT = r"qwen.?image.?2[._-]?1(?!\d)", r"qwen3.?vl.?8b"
+_KREA, _KREA_TEXT, _KREA_VAE = r"krea.?2", r"qwen3.?vl.?4b", r"qwen.?image.?vae"
 _EDITORS = {"qwen": _QWEN, "h3_image": r"h3.?image"}
 FILES = {
-    "krea_model": {"krea": r"krea.?2", "qwen": _QWEN}, "krea_text": {"krea": r"qwen3.?vl.?4b", "qwen": _QWEN_TEXT},
-    "krea_vae": {"krea": r"qwen.?image.?vae", "qwen": _QWEN},
+    "krea_model": {"krea": _KREA, "qwen": _QWEN}, "krea_text": {"krea": _KREA_TEXT, "qwen": _QWEN_TEXT}, "krea_vae": {"krea": _KREA_VAE, "qwen": _QWEN},
+    "detailer_model": {"krea": _KREA}, "detailer_text": {"krea": _KREA_TEXT}, "detailer_vae": {"krea": _KREA_VAE},
     "edit_model": _EDITORS, "edit_text": {"qwen": _QWEN_TEXT, "h3_image": r"minimax.?h3"}, "edit_vae": _EDITORS,
     "character_model": {"h3_image": _EDITORS["h3_image"]}, "character_text": {"h3_image": r"minimax.?h3"}, "character_vae": {"h3_image": _EDITORS["h3_image"]}}
 _MAIN = {fields["unet"] for fields in FLOWS.values() if "unet" in fields}

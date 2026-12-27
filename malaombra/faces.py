@@ -181,19 +181,24 @@ def photo(picture):
     return Image.fromarray((picture[0, ..., :3].clamp(0, 1).cpu().numpy() * 255 + 0.5).astype(np.uint8))
 
 
+def head_boxes(picture) -> list[tuple[int, int, int, int]]:
+    """Where the heads of a picture are, the largest first."""
+    image = photo(picture)
+    with _lock:
+        found = find(image)
+    found.sort(key=lambda face: -(face[0][2] - face[0][0]) * (face[0][3] - face[0][1]))
+    return [around(box, image.size) for box, _, _ in found[:MOST]]
+
+
 def heads(pictures: list, share: float = 1.0) -> list:
     """The head of the largest face of each picture, as tensors. Pictures without a face are left out, and those where the head takes more than `share`."""
     import torch
 
     found = []
     for picture in pictures:
-        image = photo(picture)
-        with _lock:
-            faces = find(image)
-        if faces:
-            left, top, right, bottom = around(max((box for box, _, _ in faces), key=lambda box: (box[2] - box[0]) * (box[3] - box[1])), image.size)
+        for left, top, right, bottom in head_boxes(picture)[:1]:
             head = picture[:1, top:bottom, left:right, :3]
-            if min(head.shape[1:3]) < 8 or (right - left) * (bottom - top) > share * image.width * image.height:
+            if min(head.shape[1:3]) < 8 or (right - left) * (bottom - top) > share * picture.shape[1] * picture.shape[2]:
                 continue
             grow = 768 / max(head.shape[1:3])
             if grow > 1:

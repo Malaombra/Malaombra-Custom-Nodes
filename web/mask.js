@@ -37,7 +37,7 @@ function painted(item, strokes) {
 
 let brush = 0.06; // stays the same from one mask to the next
 /** The picture in a large window, with a brush. `save` gets the strokes, or nothing when the mask is empty. `note` says what else saving changes. */
-export function openMask(item, before, save, note = "") {
+export function openMask(item, before, save, note = "", title = "EDIT · the part to change") {
   let strokes = [...before], gone = [], erasing = false, moving = null, zoom = 1;
   const sheet = maskSheet(item, [], DOTS), pen = sheet.getContext("2d");
   const ring = el("i", { className: "mlb-ring", hidden: true });
@@ -127,7 +127,7 @@ export function openMask(item, before, save, note = "") {
   const box = el("div", { className: "mlb mlb-large" }, bar, ...(note ? [el("span", { className: "mlb-about mlb-note", textContent: note })] : []), desk,
     el("span", { className: "mlb-about", textContent: "Paint the part that may change, with a little room around it. Everything outside stays as it is. Wheel: size of the brush. Right button: eraser. Ctrl + wheel: closer; then drag with the middle button to move" }));
   const shown = app.extensionManager.dialog.showExtensionDialog({
-    key: "extension-malaombra-mask", title: "EDIT · the part to change", dialogComponentProps: { size: "full" },
+    key: "extension-malaombra-mask", title, dialogComponentProps: { size: "full" },
     component: { render: () => "", mounted() { this.$el.after(box); window.addEventListener("keydown", press, true); repaint(); refresh(); },
       beforeUnmount() { window.removeEventListener("keydown", press, true); box.remove(); } },
   });

@@ -29,6 +29,7 @@ sys.modules["malaombra_pack"] = pack
 cast = importlib.import_module("malaombra_pack.malaombra.cast")
 h3 = importlib.import_module("malaombra_pack.malaombra.h3")
 pictures = importlib.import_module("malaombra_pack.malaombra.pictures")
+detail = importlib.import_module("malaombra_pack.malaombra.detail")
 library = importlib.import_module("malaombra_pack.malaombra.library")
 shelf = importlib.import_module("malaombra_pack.malaombra.shelf")
 faces = importlib.import_module("malaombra_pack.malaombra.faces")
@@ -37,6 +38,7 @@ gallery = importlib.import_module("malaombra_pack.malaombra.gallery")
 people = importlib.import_module("malaombra_pack.malaombra.people")
 loras = importlib.import_module("malaombra_pack.malaombra.loras")
 models = importlib.import_module("malaombra_pack.malaombra.models")
+triggers = importlib.import_module("malaombra_pack.malaombra.triggers")
 routes = importlib.import_module("malaombra_pack.malaombra.routes")
 takes = importlib.import_module("malaombra_pack.malaombra.takes")
 
@@ -305,6 +307,26 @@ class Shots(unittest.TestCase):
         shot = self.shot(mode=h3.MODE_SWAP, seconds=30, source_start=2.0, media={"source_video": object()})
         self.assertEqual(shot._source_start(0), 2.0)
         self.assertAlmostEqual(shot._source_start(1), 2 + (shot.lengths[0] - 39) / 24)
+
+    def test_the_trigger_words_of_the_loras_are_in_the_prompt_and_in_the_key(self):
+        sent = []
+        self.addCleanup(setattr, h3, "run_node", h3.run_node)
+        self.addCleanup(setattr, triggers, "of", triggers.of)
+        h3.run_node = lambda name, **inputs: sent.append(inputs["prompt"]) or ([], {})
+
+        def made(*words):
+            triggers.of = lambda loras: list(words) if loras else []
+            for settings, media in (({}, {}), ({"mode": h3.MODE_IMAGE}, {"first_frame": torch.zeros(1, 64, 64, 3)})):
+                shot = self.shot(loras=[("a.safetensors", 1.0)], media=media, **settings)
+                shot.store.text = shot.store.vae = lambda *_: None
+                shot._condition(0, h3.TEST)
+            return shot.key(h3.TEST)
+
+        plain, with_words, others = made(), made("mlb style"), made("mlb style", "red coat")
+        self.assertEqual([text.startswith("mlb style, ") for text in sent], [False, False, True, True, True, True])
+        self.assertEqual(sent[2:4], ["mlb style, " + text for text in sent[:2]])
+        self.assertEqual(len({plain, with_words, others}), 3)  # a take made without the words is not used again
+        self.assertEqual(plain, made())
 
 
 def load_nodes(folder: str):
@@ -773,8 +795,7 @@ class Nodes(unittest.TestCase):
         self.assertEqual(size()[:4], (832, 1216, chosen, None))
         self.assertEqual(size("1:1 square")[:2], (1024, 1024))
         # it is always made with the files of CHARACTER
-        files = lambda task: images.PresetFiles.execute(task, "of edit", "of character").result
-        self.assertEqual((files("character sheet: face"), files("none"), files("head swap")), (("character", "of character"), ("edit", "of edit"), ("edit", "of edit")))
+        self.assertEqual([images.PresetFiles.execute(task).result for task in ("character sheet: face", "none", "head swap")], [("character",), ("edit",), ("edit",)])
         self.assertEqual(images.ChooseEditor.branch({"models": types.SimpleNamespace(flow_family=lambda flow: flow), "family": "character"}), "character")
 
     def test_the_face_score_says_who_changed(self):
@@ -934,10 +955,10 @@ class Nodes(unittest.TestCase):
         images.library.shown_picture = lambda file, transparent=False: file
         blocked = lambda flow, count: [type(value).__name__ == "ExecutionBlocker" for value in images.ImageStudio.execute(
             request=json.dumps({"flow": flow, "pictures": list(range(count))})).result]
-        self.assertEqual(blocked("edit", 1), [False, True, True, True, True])
-        self.assertEqual(blocked("upscale", 1), [True, True, False, True, True])
-        self.assertEqual(blocked("generate", 0), [True] * 5)
-        self.assertEqual([blocked("character", count) for count in (0, 1)], [[True] * 4 + [False]] * 2)  # a new photo needs none
+        only = lambda place: [at != place for at in range(6)]
+        self.assertEqual([blocked(flow, 1) for flow in ("edit", "upscale", "detailer")], [only(0), only(2), only(5)])
+        self.assertEqual(blocked("generate", 0), [True] * 6)
+        self.assertEqual([blocked("character", count) for count in (0, 1)], [only(4)] * 2)  # a new photo needs none
         with self.assertRaisesRegex(ValueError, "at least two"):
             blocked("join", 1)
 
@@ -1252,10 +1273,10 @@ class LoraFiles(unittest.TestCase):
         place = lambda model, stage: loras.place(model, stage).relative_to(self.root).as_posix()
         self.assertEqual((place("qwen", "generate"), place("h3", "video")), ("Image/Qwen 2.1", "video/Minimax"))
         self.assertEqual(place("qwen", "edit"), "edit/Qwen 2.1")  # the name that it has under image
-        self.assertEqual((place("krea", "generate"), place("h3", "edit"), place("h3", "character")), ("Image/Krea 2", "edit/MiniMax H3 Image", "edit/MiniMax H3 Image"))
+        self.assertEqual((place("krea", "generate"), place("h3", "edit"), place("krea", "detailer")), ("Image/Krea 2", "edit/MiniMax H3 Image", "Image/Krea 2"))
         self.assertEqual((place("", "edit"), place("qwen", ""), place("qwen", None)), ("edit", ".", "."))
         (self.root / "edit/h3 image").mkdir(parents=True)
-        self.assertEqual(place("h3", "character"), "edit/h3 image")
+        self.assertEqual(place("h3", "edit"), "edit/h3 image")
         self.assertEqual([loras.kind(name) for name in ("edit\\Qwen 2.1\\a.safetensors", "Video/a.safetensors", "tatami/a.safetensors", "a.safetensors", "edit")], ["edit", "video", "", "", ""])
         self.assertEqual([loras.model_name("h3", stage) for stage in ("video", "edit", "")], ["MiniMax H3", "MiniMax H3 Image", "MiniMax H3"])
 
@@ -1267,7 +1288,8 @@ class LoraFiles(unittest.TestCase):
 
     def test_the_list_refuses_the_wrong_model_when_it_runs(self):
         name = self.add(lora_file(KREA), "k.safetensors", "krea")["name"]
-        self.assertEqual(loras.listing(), [{"name": name, "family": "krea", "type": "image"}])
+        [listed] = loras.listing()
+        self.assertEqual({key: listed[key] for key in ("name", "family", "type", "words")}, {"name": name, "family": "krea", "type": "image", "words": ""})
         node = load_nodes("studio").StudioLoras
         rows = lambda on: json.dumps([{"name": name, "strength": 0.5, "enabled": on}])
         self.assertEqual(node.execute(rows(True), "generate").result[0], [(name, 0.5)])
@@ -1282,6 +1304,154 @@ class LoraFiles(unittest.TestCase):
         self.assertEqual(images.ApplyLoras.execute("model", [(name, 0.5)], chosen, "generate").result, ("model+0.5",))
         with self.assertRaisesRegex(ValueError, "made for Krea 2, and this list is for MiniMax H3"):  # the model changed, the list did not
             images.ApplyLoras.execute("model", [(name, 0.5)], chosen, "edit")
+
+    def test_one_list_can_serve_two_models(self):
+        qwen, h3_file = self.add(lora_file(QWEN), "q.safetensors", "qwen")["name"], self.add(lora_file(H3), "h.safetensors", "h3", stage="edit")["name"]
+        row = lambda name, on=True: {"name": name, "strength": 0.5, "enabled": on}
+        make = lambda rows, others: load_nodes("studio").StudioLoras.execute(json.dumps(rows), "edit", None, json.dumps(others)).result[0]
+        both = make([row(qwen)], {"h3": [row(h3_file)]})  # EDIT with Qwen, CHARACTER with H3 Image
+        self.assertEqual((loras.for_model(both, "qwen"), loras.for_model(both, "h3")), ([(qwen, 0.5)], [(h3_file, 0.5)]))
+        self.assertEqual(loras.for_model(make([row(qwen)], {"h3": [row(h3_file, False)]}), "h3"), [])
+        self.assertEqual(loras.for_model(None, "h3"), [])
+        with self.assertRaisesRegex(ValueError, "does not work here"):
+            loras.for_model(make([row(qwen)], {}), "h3")  # without its own list the other one is not used in silence
+        with self.assertRaisesRegex(ValueError, "no longer installed"):
+            loras.for_model(make([], {"h3": [row("gone.safetensors")]}), "h3")
+
+    def test_a_list_after_another_one_has_the_loras_of_both_for_every_model(self):
+        node = load_nodes("studio").StudioLoras
+        qwen, still = (self.add(lora_file(QWEN, QWEN[:1] + (4096, rank)), f"q{rank}.safetensors", "qwen")["name"] for rank in (4, 8))
+        one = self.add(lora_file(H3), "h.safetensors", "h3")["name"]
+        row = lambda name: {"name": name, "strength": 1.0, "enabled": True}
+        run = lambda rows, others, more=None, stage="edit": node.execute(json.dumps([row(name) for name in rows]), stage, more, json.dumps({model: [row(name) for name in names] for model, names in others.items()})).result[0]
+        first = run([qwen], {"h3": [one]})
+        both = run([still], {"h3": []}, first)
+        self.assertEqual((loras.for_model(both, "qwen"), loras.for_model(both, "h3")), ([(qwen, 1.0), (still, 1.0)], [(one, 1.0)]))
+        # a list for any model has everything in its rows: each model takes its own
+        self.assertEqual(loras.for_model(run([], {"h3": []}, run([one], {}, stage=loras.ANY)), "h3"), [(one, 1.0)])
+        self.assertEqual(loras.for_model(run([], {"h3": []}, run([qwen], {}, stage=loras.ANY)), "h3"), [])
+
+    def test_the_trigger_words_stay_with_the_file(self):
+        self.addCleanup(setattr, shelf, "root", shelf.root)
+        shelf.root = lambda: Path(self.temp.name) / "Image Studio"
+        studio, images = load_nodes("studio").StudioLoras, load_nodes("images")
+        name = self.add(lora_file(KREA), "k.safetensors", "krea")["name"]
+        other = self.add(lora_file(KREA, ("diffusion_model.blocks.1.attn.wq", 6144, 6144)), "z.safetensors", "krea")["name"]
+        rows = lambda *names: json.dumps([{"name": one, "strength": 1, "enabled": True} for one in names])
+        before = studio.fingerprint_inputs(rows=rows(name), others="{}")
+        self.assertEqual(triggers.save(name, " mlb style,, a red coat \nmlb style. "), "mlb style, a red coat")
+        self.assertNotEqual(studio.fingerprint_inputs(rows=rows(name), others="{}"), before)  # or the prompt of before would come back
+        self.assertEqual({one["name"]: one["words"] for one in loras.listing()}, {name: "mlb style, a red coat", other: ""})
+        moved = self.root / "image/renamed.safetensors"
+        (self.root / name).rename(moved)
+        folder_paths.filename_list_cache.pop("loras", None)
+        moved = str(moved.relative_to(self.root))
+        chosen = [(moved, 1.0), (other, 1.0)]
+        self.assertEqual(triggers.of(chosen), ["mlb style", "a red coat"])
+        self.assertEqual(triggers.of([(other, 1.0)]), [])
+        write = lambda text, active=chosen: images.TriggerWords.execute(text, active).result[0]
+        self.assertEqual(write("A woman in A RED COAT."), "mlb style, A woman in A RED COAT.")
+        self.assertEqual(write("mlb styles"), "mlb style, a red coat, mlb styles")  # another word that begins like it
+        self.assertEqual((write(" "), write("As it is", [(other, 1.0)]), write("As it is", None)), ("mlb style, a red coat", "As it is", "As it is"))
+        self.assertEqual(triggers.save(moved, " "), "")
+        self.assertEqual(json.loads((shelf.root() / "loras.json").read_text("utf-8")), {})
+        for wrong in (("gone.safetensors", "x"), (None, "x"), (moved, "x" * 1001), (moved, None)):
+            with self.assertRaises(ValueError):
+                triggers.save(*wrong)
+
+
+class Detailer(unittest.TestCase):
+    def test_the_sizes(self):
+        self.assertEqual(detail.grown(1000, 1500, 1.5), (1500, 2250))
+        self.assertEqual(detail.grown(3000, 1500, 2), (4096, 2048))
+        self.assertEqual(detail.grown(5000, 1000, 2), (5000, 1000))  # it never gets smaller
+        self.assertEqual(detail.working(832, 1216, detail.LEAST), (848, 1232))
+        for size in ((4096, 2048), (300, 200), (100, 90)):
+            width, height = detail.working(*size, detail.PART)
+            self.assertEqual((width % 16, height % 16), (0, 0))
+            self.assertLess(width * height, detail.MOST * 1.03)
+            self.assertLess(width / size[0], detail.CLOSER + 0.2)
+        panel = (ROOT / "web" / "image_studio.js").read_text("utf-8")
+        self.assertIn(f"{detail.LONGEST} / Math.max(item.width, item.height)", panel)
+
+    def test_only_the_mask_is_made_again(self):
+        picture, mask = torch.full((1, 600, 800, 3), 0.5), torch.zeros(1, 600, 800)
+        mask[:, 200:300, 300:420] = 1
+        todo = detail.plan(picture, 1.0, detail.FACES, mask)  # the mask wins over the faces
+        [part], [piece] = todo.parts, list(detail.pieces(todo))
+        self.assertEqual(piece.shape[1:3], part.size[::-1])
+        noise = torch.rand(piece.shape, generator=torch.Generator().manual_seed(1))
+        result = detail.put_together(detail.with_made(todo, [noise]))
+        self.assertEqual(result.shape, picture.shape)
+        self.assertGreater(float((result - picture)[:, 210:290, 310:410].abs().mean()), 0.01)
+        outside = (result - picture).abs().amax(-1)[0]
+        outside[170:330, 270:450] = 0
+        self.assertEqual(float(outside.max()), 0)
+
+    def test_what_is_kept_of_the_new_picture(self):
+        spots = torch.rand((1, 400, 400, 1), generator=torch.Generator().manual_seed(2)).expand(1, 400, 400, 3) * 0.1
+        old, new = torch.full((1, 400, 400, 3), 0.4), torch.full((1, 400, 400, 3), 0.6) * torch.tensor([1.0, 0.8, 0.7]) + spots
+        whole, texture = detail.taken(old, new, False, 1.0), detail.taken(old, new, True, 1.0)
+        for made in (whole, texture):  # the colour of the original, the spots of the new one
+            self.assertTrue(torch.allclose(made.mean((0, 1, 2)), old.mean((0, 1, 2)), atol=0.01))
+            self.assertGreater(float(made.std()), 0.01)
+        self.assertTrue(torch.allclose(detail.taken(old, new, True, 0.0), old))
+        self.assertGreater(float(detail.taken(old, new, True, 2.0).std()), float(texture.std()) * 1.5)
+        self.assertTrue(torch.allclose(detail.taken(old, old, True, 1.0), old, atol=1e-5))
+
+    def test_a_picture_larger_than_the_model_keeps_its_detail(self):
+        old = torch.rand((1, 400, 600, 3), generator=torch.Generator().manual_seed(3)) * 0.4 + 0.3
+        small = detail.resize(old, 300, 200)  # what a model that changes nothing gives back
+        for only_texture in (True, False):
+            self.assertLess(float((detail.taken(old, small, only_texture, 1.0) - old).abs().mean()), 0.01)
+        self.assertGreater(float((detail.resize(small, 600, 400) - old).abs().mean()), 0.05)
+
+    def test_every_face_is_made_from_near(self):
+        self.addCleanup(setattr, faces, "missing", faces.missing)
+        self.addCleanup(setattr, faces, "head_boxes", faces.head_boxes)
+        picture = torch.zeros(1, 1000, 1000, 3)
+        faces.missing, faces.head_boxes = lambda: "", lambda one: [(100, 100, 300, 300), (700, 600, 800, 700)]
+        first, second = detail.plan(picture, 1.0, detail.FACES, None).parts
+        self.assertGreaterEqual(first.box[2] - first.box[0], 200)
+        self.assertEqual(float(first.share.max()), 1)
+        self.assertEqual(float(first.share[0, 0]), 0)
+        self.assertGreater(second.size[0], second.box[2] - second.box[0])
+        faces.head_boxes = lambda one: []
+        with self.assertRaisesRegex(ValueError, "No face was found"):
+            detail.plan(picture, 1.0, detail.FACES, None)
+        faces.missing = lambda: "The face score needs a file"
+        with self.assertRaisesRegex(ValueError, "The area 'faces' needs a file"):
+            detail.plan(picture, 1.0, detail.FACES, None)
+
+    def test_the_steps(self):
+        steps, images, calls = load_nodes("detailer"), load_nodes("images"), []
+
+        def run(node, **given):
+            calls.append((node, given))
+            return [{"VAEEncode": given.get("pixels"), "KSampler": given.get("latent_image"), "VAEDecode": given.get("samples")}[node]]
+
+        steps.run_node = run
+        [way] = [item for item in steps.DetailerParts.define_schema().inputs if item.id == "way"]
+        fields = {item.id: item for node in steps.NODE_CLASS_MAPPINGS.values() for item in node.define_schema().inputs}
+        for name, fills in way.as_dict()["malaombra_ways"].items():
+            self.assertIn(name, way.options)
+            for field, value in fills.items():
+                limits = fields[field]
+                self.assertTrue(value in limits.options if hasattr(limits, "options") and limits.options else getattr(limits, "min", None) is None or limits.min <= value <= limits.max, (name, field))
+        picture = torch.rand(1, 1040, 1040, 3)
+        parts = steps.DetailerParts.execute([picture], way.options[0], detail.WHOLE, "× 1").result[0]
+        made = steps.DetailerPasses.execute(parts, "model", "vae", "yes", "no", 0.3, 2, 7, 8, 1.0, "euler", "beta").result[0]
+        self.assertEqual([name for name, _ in calls], ["VAEEncode", "KSampler", "KSampler", "VAEDecode"])
+        self.assertEqual([given["seed"] for name, given in calls if name == "KSampler"], [7, 8])
+        self.assertEqual(parts.made, [])  # what ComfyUI remembers of the step before is not touched
+        self.assertTrue(torch.allclose(steps.DetailerResult.execute(made, False, 1.0).result[0], picture, atol=0.01))
+        text = lambda prompt, *given: steps.DetailerPrompt.execute(images.Chosen([picture], prompt=prompt), *given).result[0]
+        self.assertEqual((text("A red door"), text("A red door", "Mine"), text("")), ("A red door", "Mine", steps.NEUTRAL))
+
+    def test_generate_can_ask_for_the_second_pass(self):
+        panel = (ROOT / "web" / "image_studio.js").read_text("utf-8")
+        made = load_nodes("images").MADE
+        self.assertEqual(set(re.findall(r"(\w+): ", re.search(r"const FLOWS = \{(.+)\};", panel)[1])), set(made))
 
 
 class Library(unittest.TestCase):

@@ -1,4 +1,4 @@
-"""The Image Studio and the steps of the flows it starts: make, edit, join, enlarge, remove the background.
+"""The Image Studio and the steps of the flows it starts: make, edit, join, enlarge, remove the background. Those of the second pass are in nodes/detailer.
 
 The flows are subgraphs of the workflow. Only what ComfyUI has no node for is here; every other step is a core node.
 """
@@ -13,10 +13,10 @@ import torch
 from comfy_api.latest import io
 from comfy_execution.graph_utils import ExecutionBlocker
 
-from .malaombra import area, character as person, faces, library, people, presets, shelf, takes
+from .malaombra import area, character as person, faces, library, people, presets, shelf, takes, triggers
 from .malaombra.bridge import run_node
 from .malaombra import loras as lora_files
-from .malaombra.models import FILES, LORAS, apply_loras
+from .malaombra.models import FILES, FLOWS, LORAS, apply_loras
 from .malaombra.pictures import SHAPES, board, canvas, cover, crop_square, head_box, parse_colour, place, plain, resize, subject_box
 
 Models = io.Custom("MALAOMBRA_MODELS")
@@ -114,11 +114,11 @@ BASE_HELP = ("With several pictures: the number of the one to edit. The result h
 
 
 class Chosen(list):
-    """The pictures that a button sent, with what else it asked: the view of a sheet to make, or what each picture gives to a new photo."""
+    """The pictures that a button sent, with what else it asked: the view of a sheet to make, or what each picture gives to a new photo, or the text it was made from."""
 
-    def __init__(self, pictures, sheet=None, roles=()):
+    def __init__(self, pictures, sheet=None, roles=(), prompt=""):
         super().__init__(pictures)
-        self.sheet, self.roles = sheet, list(roles)
+        self.sheet, self.roles, self.prompt = sheet, list(roles), prompt
         self.start = None  # what a new picture starts from with less denoise, when it is not the first one as it is
 
 
@@ -213,7 +213,7 @@ def on_plain(image, mask, colour, margin: float, crop: bool):
 
 
 def family_input(default="generate"):
-    return io.Combo.Input("family", options=["generate", "edit", "character"], default=default, tooltip="The flow whose files are opened. They are chosen in the model nodes")
+    return io.Combo.Input("family", options=[flow for flow, fields in FLOWS.items() if "unet" in fields], default=default, tooltip="The flow whose files are opened. They are chosen in the model nodes")
 
 
 class LoadModel(io.ComfyNode):
@@ -305,13 +305,12 @@ class PresetFiles(io.ComfyNode):
     def define_schema(cls):
         return io.Schema(
             node_id="MalaombraPresetFiles", display_name="Files of the Preset", category=STEPS,
-            description="A character sheet is always made with the model and the LoRAs of CHARACTER, that follow several pictures of one person better. Everything else uses those of EDIT.",
-            inputs=[io.String.Input("task", force_input=True), Loras.Input("loras", optional=True), Loras.Input("character_loras", optional=True)],
-            outputs=[io.Combo.Output(display_name="family"), Loras.Output(display_name="loras")])
+            description="A character sheet is always made with the model of CHARACTER, that follows several pictures of one person better. Everything else uses that of EDIT.",
+            inputs=[io.String.Input("task", force_input=True)], outputs=[io.Combo.Output(display_name="family")])
 
     @classmethod
-    def execute(cls, task, loras=None, character_loras=None) -> io.NodeOutput:
-        return io.NodeOutput("character", character_loras) if task in person.PRESETS else io.NodeOutput("edit", loras)
+    def execute(cls, task) -> io.NodeOutput:
+        return io.NodeOutput("character" if task in person.PRESETS else "edit")
 
 
 class Batch(io.ComfyNode):
@@ -335,16 +334,28 @@ class ApplyLoras(io.ComfyNode):
     def define_schema(cls):
         return io.Schema(
             node_id="MalaombraApplyLoras", display_name="Apply LoRA List", category=STEPS,
-            description="Adds the LoRAs of a LoRA List to a model, in order. An empty list changes nothing.",
+            description="Adds the LoRAs of a LoRA List to a model, in order: of a list for several models, those of this one. An empty list changes nothing.",
             inputs=[io.Model.Input("model"), Loras.Input("loras", optional=True),
                     Models.Input("models", optional=True, tooltip="With it, a LoRA made for another model is refused"), family_input()],
             outputs=[io.Model.Output(display_name="model")])
 
     @classmethod
     def execute(cls, model, loras=None, models=None, family="generate") -> io.NodeOutput:
-        if models is not None:
-            lora_files.check([name for name, _ in loras or []], [LORAS[models.flow_family(family)]])
-        return io.NodeOutput(apply_loras(model, loras))
+        return io.NodeOutput(apply_loras(model, loras if models is None else lora_files.for_model(loras, LORAS[models.flow_family(family)])))
+
+
+class TriggerWords(io.ComfyNode):
+    @classmethod
+    def define_schema(cls):
+        return io.Schema(
+            node_id="MalaombraTriggerWords", display_name="Prompt with Trigger Words", category=STEPS,
+            description="Writes the trigger words of the active LoRAs before the prompt. Those that are already in it are not repeated. They are written once in the LoRA List, and kept with the LoRA.",
+            inputs=[io.String.Input("text", multiline=True, default=""), Loras.Input("loras", optional=True), Models.Input("models", optional=True), family_input()],
+            outputs=[io.String.Output(display_name="text")])
+
+    @classmethod
+    def execute(cls, text, loras=None, models=None, family="generate") -> io.NodeOutput:
+        return io.NodeOutput(triggers.written(text, loras if models is None else lora_files.for_model(loras, LORAS[models.flow_family(family)])))
 
 
 class EditInstructions(io.ComfyNode):
@@ -911,9 +922,10 @@ class ChooseEditor(OneBranch):
         return given["models"].flow_family(given.get("family", "edit"))
 
 
-MADE = {"generate": "Generated", "edit": "Edited", "character": "Character", "join": "Joined", "upscale": "Enlarged", "background": "No background"}
+MADE = {"generate": "Generated", "edit": "Edited", "character": "Character", "join": "Joined", "upscale": "Enlarged", "background": "No background", "detailer": "Detailed"}
 
 
+PAINTED = ("edit", "detailer")  # the flows that may work only inside a mask
 HEAD_SHARE = 0.6  # a picture where the head takes more than this is already a close-up
 MOST_REFERENCES = 8
 
@@ -944,7 +956,7 @@ class ImageStudio(io.ComfyNode):
                 io.String.Input("state", default="", advanced=True, tooltip="The two carousels, as the panel writes them"),
                 io.String.Input("request", default="", advanced=True, tooltip="What the last button asked for")],
             outputs=[Pictures.Output(display_name="edit"), Pictures.Output(display_name="join"),
-                     io.Image.Output(display_name="upscale"), io.Image.Output(display_name="background"), Pictures.Output(display_name="character")])
+                     io.Image.Output(display_name="upscale"), io.Image.Output(display_name="background"), Pictures.Output(display_name="character"), Pictures.Output(display_name="detailer")])
 
     @classmethod
     def execute(cls, state="", request="") -> io.NodeOutput:
@@ -952,13 +964,13 @@ class ImageStudio(io.ComfyNode):
         flow = wanted.get("flow")
         pictures = [library.shown_picture(file, transparent=flow == "join") for file in wanted.get("pictures") or []]
         sheet = wanted.get("sheet") if flow == "edit" else None
-        pictures = Chosen(for_a_sheet(pictures, sheet) if sheet and pictures else pictures, sheet, wanted.get("roles") or ())
+        pictures = Chosen(for_a_sheet(pictures, sheet) if sheet and pictures else pictures, sheet, wanted.get("roles") or (), str(wanted.get("prompt") or ""))
         if flow == "join" and len(pictures) < 2:
             raise ValueError("Select at least two pictures to join")
         # the flows that were not asked for stay still, also when the whole workflow runs
         ready = lambda name, result: result() if flow == name and (pictures or name == "character") else ExecutionBlocker(None)
         return io.NodeOutput(ready("edit", lambda: pictures), ready("join", lambda: pictures),
-                             ready("upscale", lambda: pictures[0]), ready("background", lambda: pictures[0]), ready("character", lambda: pictures))
+                             ready("upscale", lambda: pictures[0]), ready("background", lambda: pictures[0]), ready("character", lambda: pictures), ready("detailer", lambda: pictures))
 
 
 class StudioInput(io.ComfyNode):
@@ -968,16 +980,16 @@ class StudioInput(io.ComfyNode):
     def define_schema(cls):
         return io.Schema(
             node_id="MalaombraStudioInput", display_name="Input of a Flow", category=CATEGORY,
-            description="Shows the pictures that go into a flow. They pass through unchanged. For an edit, a mask can be painted on the base picture.",
+            description="Shows the pictures that go into a flow. They pass through unchanged. For an edit a mask can be painted on the base picture, and for the second pass on each one.",
             inputs=[
-                io.AnyType.Input("pictures", tooltip="From the Image Studio: several pictures for edit and join, one for the others. For a character also none"),
+                io.AnyType.Input("pictures", tooltip="From the Image Studio: several pictures for edit and join, one at a time for the others. For a character also none"),
                 io.Combo.Input("flow", options=[flow for flow in MADE if flow != "generate"], default="edit", tooltip="The flow that these pictures go into"),
                 io.String.Input("mask", default="", advanced=True, tooltip="The mask painted on one of the pictures")],
             outputs=[io.AnyType.Output(display_name="pictures"), io.Mask.Output(display_name="mask")])
 
     @classmethod
     def execute(cls, pictures, flow, mask="") -> io.NodeOutput:
-        painted = area.read(mask) if flow == "edit" else None
+        painted = area.read(mask) if flow in PAINTED else None
         if painted is None or painted[0] >= len(pictures):
             return io.NodeOutput(pictures, None)
         picture = pictures[painted[0]]
@@ -1032,10 +1044,10 @@ class StudioResult(io.ComfyNode):
         path = shelf.store(image, MADE[flow], about, draft=bool(asked.get("draft")))
         return io.NodeOutput(ui={"malaombra_picture": [{
             "flow": flow, "width": image.shape[2], "height": image.shape[1],
-            "file": {"filename": path.name, "type": "studio"}, "fresh": path.name not in known}]})
+            "file": {"filename": path.name, "type": "studio"}, "fresh": path.name not in known, "then": asked.get("then")}]})
 
 
 NODE_CLASS_MAPPINGS = {node.define_schema().node_id: node for node in (
-    ImageStudio, StudioInput, StudioResult, LoadModel, LoadText, LoadVae, LoadTools, QwenTurboFile, IsModel, PresetFiles, Batch, ApplyLoras, EditInstructions, PictureSize, EditSize, InsideMask, PutBack,
+    ImageStudio, StudioInput, StudioResult, LoadModel, LoadText, LoadVae, LoadTools, QwenTurboFile, IsModel, PresetFiles, Batch, ApplyLoras, TriggerWords, EditInstructions, PictureSize, EditSize, InsideMask, PutBack,
     SplitPictures, ReferenceBoard, PlainBackground, EnlargeSize, ResizePicture, RtxEnlarge, LoadSeedvr, FreeMemory, ChooseMethod, ChooseEditor, ReadForH3, FaceCloseUp, CharacterSheet, CharacterPhoto)}
 NODE_DISPLAY_NAME_MAPPINGS = {name: node.define_schema().display_name for name, node in NODE_CLASS_MAPPINGS.items()}
