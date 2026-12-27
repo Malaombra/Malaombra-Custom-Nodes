@@ -188,8 +188,9 @@ const RULES = {
     off.size ||= !editShape(node);
     off.base = entering < 2 || (presetOf(node) !== "none" && Boolean(editShape(node)));
     // H3 Image has its own six steps, and reads no negative prompt
-    if (withH3()) return { off: { ...off, turbo: true, negative: true, steps: true, cfg: true, sampler_name: true, scheduler: true }, hidden: { negative_prompt: true } };
-    return { off: { ...off, negative: false, cfg: off.steps }, hidden };
+    if (withH3()) return { off: { ...off, turbo: true, negative: true, steps: true, cfg: true, sampler_name: true, scheduler: true }, hidden: { negative_prompt: true, negative_strength: true } };
+    // a workflow from before 2026-12-27 has one cfg for both
+    return { off: { ...off, negative: false, cfg: widget(node, "negative_strength") ? off.cfg : off.steps }, hidden };
   },
   upscale(node) {
     const creative = String(value(node, "method")).startsWith("creative");
