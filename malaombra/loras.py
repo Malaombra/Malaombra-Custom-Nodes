@@ -24,7 +24,7 @@ FAMILIES = {
     "h3": ("MiniMax H3", {5376, 7168}, r"attn_(qkv|out)_proj_|adaln_proj_|blocks_\d+_mlp_fc[12]_", ("minimax", "minimaxh3", "h3"))}
 SHARED = r"transformer_blocks_\d+_attn_to_[qkv]_"  # Krea 2 and Qwen Image 2.1 can both be written so: the size tells them apart
 # the flow of a list -> the models that it can have. Which one it has now is in the model nodes.
-STAGES = {"generate": ("krea", "qwen"), "edit": ("qwen", "h3"), "video": ("h3",)}
+STAGES = {"generate": ("krea", "qwen"), "edit": ("qwen", "h3"), "character": ("h3",), "video": ("h3",)}
 CHOICES = [ANY, *STAGES]
 
 _known: dict[tuple, tuple] = {}  # path and question -> (date and size, answer)

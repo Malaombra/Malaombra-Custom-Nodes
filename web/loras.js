@@ -3,7 +3,7 @@ import { ask, el, panel, setValue, value } from "./common.js";
 import { loraModel } from "./models.js";
 
 const LIMIT = 64 * 1024 * 1024; // of the list of layers, that is at the beginning of the file
-const FIRST = { generate: "krea", edit: "qwen", video: "h3" }; // the model of the lists made before each model had its own
+const FIRST = { generate: "krea", edit: "qwen", character: "h3", video: "h3" }; // the model of the lists made before each model had its own
 let installed = null; // { files: [{ name, family }], models: { family: name } }
 const readFiles = () => installed ||= ask("loras").catch((error) => { installed = null; throw error; });
 const isTurbo = (name) => /turbo/i.test(name);

@@ -49,9 +49,9 @@ def kept_picture(name, owner: str, transparent=False):
     return open_picture(kept_file(name, owner), transparent)
 
 
-def shown_picture(file: dict, transparent=False):
+def shown_picture(file: dict, transparent=False, owner="this carousel"):
     """A picture of a carousel."""
-    return kept_picture(f"{shelf.NAME}/{file.get('filename')}", "this carousel", transparent)
+    return kept_picture(f"{shelf.NAME}/{file.get('filename')}", owner, transparent)
 
 
 def read(text: str) -> dict:

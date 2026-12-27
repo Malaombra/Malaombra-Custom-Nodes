@@ -7,7 +7,7 @@ from pathlib import Path
 import re
 import shutil
 
-from . import gallery, loras, models, shelf
+from . import faces, gallery, loras, models, shelf
 from .takes import FOLDER
 
 SAVED = "MiniMax Studio"
@@ -85,6 +85,11 @@ def register():
     @routes.get("/malaombra/studio/list")
     async def pictures(request):
         return await answer(gallery.listing, request.query.get("stamp", ""))
+
+    @routes.post("/malaombra/studio/faces")
+    async def likeness(request):
+        data = await request.json()
+        return await answer(lambda: {"faces": faces.measure(data.get("results") if isinstance(data, dict) else None)})
 
     drawing = asyncio.Semaphore(4)  # a folder opened for the first time asks for many small pictures together
 

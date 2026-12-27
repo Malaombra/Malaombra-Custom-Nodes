@@ -5,9 +5,11 @@
 import { app } from "../../scripts/app.js";
 import { ask, find, setValue, value, widget } from "./common.js";
 
-const MAIN = "MalaombraStudioModels", FIELD = { generate: "krea_model", edit: "edit_model" };
+const MAIN = "MalaombraStudioModels", FIELD = { generate: "krea_model", edit: "edit_model", character: "character_model" };
 const FOLLOWERS = { krea_text: ["generate", "MalaombraStudioTextEncoders"], krea_vae: ["generate", "MalaombraStudioVaes"],
-  edit_text: ["edit", "MalaombraStudioTextEncoders"], edit_vae: ["edit", "MalaombraStudioVaes"] };
+  edit_text: ["edit", "MalaombraStudioTextEncoders"], edit_vae: ["edit", "MalaombraStudioVaes"],
+  character_text: ["character", "MalaombraStudioTextEncoders"], character_vae: ["character", "MalaombraStudioVaes"] };
+const KEPT = { generate: "malaombraGenerate", edit: "malaombraEdit", character: "malaombraCharacter" };
 const LORAS = { krea: "krea", qwen: "qwen", h3_image: "h3" }; // model -> the model of its LoRAs, as in malaombra/models.py
 const kinds = {}; // field -> { file: its model }, as malaombra/models.py read them
 
@@ -21,7 +23,7 @@ function follow() {
   for (const [field, [flow, type]] of Object.entries(FOLLOWERS)) {
     const kind = modelOf(flow), node = find(type), item = node && widget(node, field), now = item && kindOf(field, item.value);
     if (!kind || !item || now === kind) continue;
-    const last = (node.properties ||= {})[flow === "edit" ? "malaombraEdit" : "malaombraGenerate"] ||= {}; // the file that each model had, for when it comes back
+    const last = (node.properties ||= {})[KEPT[flow]] ||= {}; // the file that each model had, for when it comes back
     if (now) last[now] = item.value;
     const listed = item.options?.values, files = (typeof listed === "function" ? listed() : listed || []).filter((file) => kindOf(field, file) === kind);
     // the first time it takes the file that another flow already has for this model

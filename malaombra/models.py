@@ -22,6 +22,7 @@ _OPEN = weakref.WeakValueDictionary()  # a file that is still open somewhere is 
 FLOWS = {
     "generate": {"unet": "krea_model", "clip": "krea_text", "vae": "krea_vae"},
     "edit": {"unet": "edit_model", "clip": "edit_text", "vae": "edit_vae"},
+    "character": {"unet": "character_model", "clip": "character_text", "vae": "character_vae"},
     "h3": {"clip": "h3_text", "vae": "h3_video_vae"},
 }
 CLIP_TYPES = {"krea": "krea2", "qwen": "qwen_image", "h3_image": "minimax", "h3": "minimax"}
@@ -43,7 +44,9 @@ _EDITORS = {"qwen": _QWEN, "h3_image": r"h3.?image"}
 FILES = {
     "krea_model": {"krea": r"krea.?2", "qwen": _QWEN}, "krea_text": {"krea": r"qwen3.?vl.?4b", "qwen": _QWEN_TEXT},
     "krea_vae": {"krea": r"qwen.?image.?vae", "qwen": _QWEN},
-    "edit_model": _EDITORS, "edit_text": {"qwen": _QWEN_TEXT, "h3_image": r"minimax.?h3"}, "edit_vae": _EDITORS}
+    "edit_model": _EDITORS, "edit_text": {"qwen": _QWEN_TEXT, "h3_image": r"minimax.?h3"}, "edit_vae": _EDITORS,
+    "character_model": {"h3_image": _EDITORS["h3_image"]}, "character_text": {"h3_image": r"minimax.?h3"}, "character_vae": {"h3_image": _EDITORS["h3_image"]}}
+_MAIN = {fields["unet"] for fields in FLOWS.values() if "unet" in fields}
 
 
 def _made_for(layers: dict) -> str:
@@ -52,8 +55,8 @@ def _made_for(layers: dict) -> str:
 
 
 def file_family(field: str, name: str | None) -> str | None:
-    """The model that a file of GENERATE or EDIT belongs to, or None. The fields offer only the files that have one."""
-    if field in ("krea_model", "edit_model") and name:
+    """The model that a file of a picture flow belongs to, or None. The fields offer only the files that have one."""
+    if field in _MAIN and name:
         import folder_paths
 
         path = folder_paths.get_full_path("diffusion_models", name)

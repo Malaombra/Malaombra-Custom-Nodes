@@ -1,16 +1,18 @@
 import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
 import { ask, el, find, govern, groupOf, overCanvas, panel, setValue, stepTitle, value, viewUrl, visit, widget } from "./common.js";
+import { addToSheet, character, setupCharacter, SHEET } from "./character.js";
+import { faceBadge, faceText, measure } from "./faces.js";
 import { folder, pictureGrid, readFolder, smallUrl } from "./image_folder.js";
 import { centres, setupSheet } from "./join_sheet.js";
 import { maskSheet, openMask } from "./mask.js";
 import { modelOf } from "./models.js";
-import { offerTemplate, template } from "./template.js";
+import { followModel, offerTemplate, templateOf } from "./template.js";
 
 const JOINER = "MalaombraReferenceBoard", STUDIO = "MalaombraImageStudio", INPUT = "MalaombraStudioInput", RESULT = "MalaombraStudioResult", SLOTS = "MalaombraSceneReferences";
-const FLOWS = { generate: "Generate", edit: "Edit", join: "Join", upscale: "Enlarge", background: "Background" };
+const FLOWS = { generate: "Generate", edit: "Edit", character: "Character", join: "Join", upscale: "Enlarge", background: "Background" };
 /** What a result says about where it comes from. */
-const MADE = { generate: "Generated", edit: "Edited", join: "Joined", upscale: "Enlarged", background: "Background removed" };
+const MADE = { generate: "Generated", edit: "Edited", character: "Character", join: "Joined", upscale: "Enlarged", background: "Background removed" };
 const SIDES = ["inputs", "outputs"];
 const ON = 0, OFF = 2; // LiteGraph: always, never
 
@@ -59,7 +61,7 @@ const withH3 = () => modelOf("edit") === "h3_image";
 /** The preset that still counts: once its text is replaced it is an edit like the others, as in nodes/images/nodes.py. */
 function presetOf(maker) {
   const task = value(maker, "task"), text = (value(maker, "prompt") || "").trim();
-  return !text || text.startsWith((presets[task] || "").slice(0, 40)) ? task : "none";
+  return !text || Object.values(written).some((texts) => text.startsWith((texts[task] || "").slice(0, 40))) ? task : "none";
 }
 /** The shape of EDIT, or nothing when the result has the size of the base picture. Some presets have a shape of their own. */
 const editShape = (maker) => { const shape = value(maker, "shape"); return shape === "automatic" ? ownShapes[presetOf(maker)] : shape; };
@@ -209,13 +211,22 @@ function making(node) {
   return { off: { turbo: false, negative: false, steps: false, cfg: negative && Boolean(widget(node, "negative_strength")), sampler_name: false, scheduler: false, width: !custom, height: !custom, size: custom },
     hidden: { negative_prompt: !negative, negative_strength: !negative } };
 }
-/** The button that writes a template in the prompt. With a preset the template is the text of the preset. */
+/** The button that writes a template in the prompt, for the model of that flow. With a preset the template is the text of the preset. */
 const TEMPLATES = {
-  generate: (node) => offerTemplate(node, template.generate),
-  edit: (node) => offerTemplate(node, () => {
-    const { items } = going("edit");
-    return presets[value(node, "task")] || template.edit(items.length > 1 ? items.findIndex((item, at) => at !== baseAt(items)) + 1 : 0);
-  }),
+  generate(node) {
+    const fresh = () => templateOf("generate");
+    followModel(node, "generate", fresh);
+    offerTemplate(node, fresh);
+  },
+  edit(node) {
+    const fresh = () => {
+      const { items } = going("edit"), base = Math.max(0, baseAt(items));
+      return templateOf("edit", base + 1, items.length > 1 ? items.findIndex((_, at) => at !== base) + 1 : 0);
+    };
+    followModel(node, "edit", fresh, written);
+    offerTemplate(node, () => presets()[value(node, "task")] || fresh());
+  },
+  character: (node) => offerTemplate(node, () => templateOf("character", 1, sent("character").length)),
 };
 /** Which fields of a flow act now. The others are grey, or not shown at all. */
 const RULES = {
@@ -242,10 +253,17 @@ const RULES = {
     return { off: { strength: !creative, prompt: !creative, seedvr_file: !String(value(node, "method")).startsWith("faithful") } };
   },
   background: (node) => ({ off: { colour: Boolean(value(node, "transparent")), margin: !value(node, "crop") } }),
+  character(node) {
+    TEMPLATES.character(node);
+    const shape = value(node, "shape"), like = shape === "automatic" && sent("character").length > 0, custom = shape === "width × height";
+    return { off: { size: like || custom, width: !custom, height: !custom, denoise: !like } };
+  },
 };
-const RULED = { generate: "turbo", edit: "turbo", upscale: "up_to", background: "transparent" }; // a field that only the node of that flow has
+const RULED = { generate: "turbo", edit: "turbo", upscale: "up_to", background: "transparent", character: "clothes" }; // a field that only the node of that flow has
 
-let presets = {}, ownShapes = {}; // name -> text, and name -> shape, as nodes/images/nodes.py has them
+let written = {}, ownShapes = {}; // model -> name -> text, and name -> shape, as nodes/images/nodes.py has them
+/** The texts of the presets for the model of EDIT. */
+const presets = () => written[modelOf("edit")] || written.qwen || {};
 /** The preset that puts one person in the place of another, when that is what EDIT will do. */
 const swapping = () => { const maker = owner("edit", "base"), preset = maker && presetOf(maker); return / swap$/.test(preset) ? preset : ""; };
 let entering = 0; // how many pictures go in EDIT now
@@ -255,10 +273,10 @@ let entering = 0; // how many pictures go in EDIT now
  */
 function fillPrompt(node) {
   const task = value(node, "task"), last = node.studioTask;
-  if (task === last || !Object.keys(presets).length) return;
+  if (task === last || !Object.keys(presets()).length) return;
   if (task === "free edit") return setValue(node, "task", "none"); // its name until December 2026
   node.studioTask = task;
-  const text = value(node, "prompt") || "", old = presets[last] || "", ready = presets[task] || "", mine = (node.properties ||= {});
+  const text = value(node, "prompt") || "", old = presets()[last] || "", ready = presets()[task] || "", mine = (node.properties ||= {});
   let next = text;
   if (last === undefined) next = text.trim() ? text : ready;
   else {
@@ -280,24 +298,51 @@ function use(event, flow, items = []) {
   const end = resultOf(flow);
   if (!end) throw new Error("This flow is not in the workflow");
   if (items.length) feeds[flow] = items.map((item) => item.id);
-  if (event?.ctrlKey || event?.metaKey) return start(flow, items);
+  if (event?.ctrlKey || event?.metaKey) return begin(flow, items);
   wake(end);
   end.studioSay("");
   visit(end);
 }
 
+const left = {}; // flow -> how many of its pictures are still to come, when a button asked for more than one
+let beginning = Promise.resolve();
+/** CHARACTER makes one picture for each photo and variation, one after the other. The other flows make one. */
+function begin(flow, items = []) {
+  if (flow !== "character") return start(flow, items);
+  const turn = beginning.then(() => series(flow, items)); // a second press waits: the first one is moving the seed
+  beginning = turn.catch(() => {});
+  return turn;
+}
+async function series(flow, items) {
+  const maker = owner(flow, "variations"), times = Math.max(1, value(maker || {}, "variations") || 1), seed = maker && value(maker, "seed"), fixed = maker && !freshSeed(resultOf(flow));
+  const photos = items.length ? items : [null], all = photos.flatMap((photo) => Array.from({ length: times }, (_, turn) => [photo, turn]));
+  feeds[flow] = items.map((item) => item.id);
+  left[flow] = (left[flow] || 0) + all.length;
+  let asked = 0;
+  try {
+    for (const [photo, turn] of all) {
+      if (fixed) setValue(maker, "seed", seed + turn);
+      await start(flow, photo ? [photo] : [], feeds[flow]);
+      asked++;
+    }
+  } catch (error) {
+    left[flow] = Math.max(0, left[flow] - (all.length - asked)); // those already in the queue still come
+    throw error;
+  } finally { if (fixed) setValue(maker, "seed", seed); }
+}
+const waitingFor = (flow) => left[flow] > 1 ? ` · ${left[flow]} to go` : "";
 let starting = Promise.resolve();
-/** Sends pictures to one flow. Only that flow runs. */
-function start(flow, items = []) {
+/** Sends pictures to one flow. Only that flow runs. `shown` are those that its INPUT shows, when they are more. */
+function start(flow, items = [], shown) {
   const turn = starting.then(async () => {
     const studio = find(STUDIO), end = resultOf(flow);
     if (!end) throw new Error("This flow is not in the workflow");
     wake(end);
     const larger = flow === "upscale" && owner(flow, "up_to"), size = larger && enlarged(items[0], larger);
     if (larger && !size) return report(flow, `This picture is already ${value(larger, "up_to").split(" ")[0]}: there is nothing to enlarge`);
-    if (items.length) feeds[flow] = items.map((item) => item.id);
-    const maker = ["generate", "edit"].includes(flow) && owner(flow, "seed");
-    if (maker) for (let turn = 0; turn < 2; turn++) { // the main model may have changed a moment ago; first the switches move, then the settings
+    if (items.length) feeds[flow] = shown || items.map((item) => item.id);
+    const maker = ["generate", "edit", "character"].includes(flow) && owner(flow, "seed");
+    if (maker && widget(maker, "turbo")) for (let turn = 0; turn < 2; turn++) { // the main model may have changed a moment ago; first the switches move, then the settings
       sampling(maker, flow);
       await null;
     }
@@ -306,22 +351,25 @@ function start(flow, items = []) {
     const about = { note: steps.join(" → "), steps };
     if (maker) about.seed = value(maker, "seed");
     if (flow === "edit") writeMask(items);
-    const before = flow === "edit" ? baseOf(items) : ["upscale", "background"].includes(flow) && items[0];
+    const before = flow === "edit" ? baseOf(items) : ["upscale", "background", "character"].includes(flow) && items[0];
     if (before) about.before = before.file.filename;
+    if (flow === "edit" && items.length > 1) about.from = items.map((item) => item.id); // the face score compares the result with each of them
+    if (flow === "character") about.character = character().pictures;
     if (flow === "join") {
       about.parts = items.reduce((sum, item) => sum + (item.parts || 1), 0);
       const joiner = owner("join", "layout"), layout = value(joiner, "layout");
       about.layout = layout === "custom" && about.parts === items.length ? centres(joiner, items) : layout;
     } else if (flow !== "generate" && items.length === 1 && items[0].parts) Object.assign(about, { parts: items[0].parts, layout: items[0].layout });
-    const request = JSON.stringify({ flow, pictures: items.map((item) => item.file), about, draft: Boolean(studio && readBench(studio).draft) });
-    if (studio) widget(studio, "request").value = request;
+    const pictures = items.map((item) => item.file), request = JSON.stringify({ flow, pictures, about, draft: Boolean(studio && readBench(studio).draft) });
+    // without the seed and the notes: the same pictures are not read again for another seed
+    if (studio) widget(studio, "request").value = JSON.stringify({ flow, pictures });
     widget(end, "request").value = request;
-    if (studio) { studio.studioFlow = flow; report(flow, `${FLOWS[flow]}${size ? ` · ${items[0].width}×${items[0].height} → ${size.join("×")}` : ""} · waiting…`, "work"); }
+    if (studio) { studio.studioFlow = flow; report(flow, `${FLOWS[flow]}${size ? ` · ${items[0].width}×${items[0].height} → ${size.join("×")}` : ""} · waiting…${waitingFor(flow)}`, "work"); }
     await app.queuePrompt(0, 1, [String(end.id)]);
     const wrong = Object.values(app.lastNodeErrors || {})[0]?.errors?.[0];
     if (wrong) throw new Error([wrong.message, wrong.details].filter(Boolean).join(": "));
   });
-  starting = turn.catch(() => {});
+  starting = turn.catch(() => { const studio = find(STUDIO); if (studio) studio.studioFlow = null; });
   return turn;
 }
 
@@ -340,7 +388,7 @@ function readBench(node) {
       if (file?.filename && steps) notes[file.filename] = JSON.parse(JSON.stringify({ note, steps, seed, before, parts, layout }));
     }
     // it always opens on the last picture, one at a time
-    node.studioBench = { notes, compare: Boolean(saved.compare), draft: Boolean(saved.draft), picks: (saved.picks || []).map((id) => String(id).split("/").pop()),
+    node.studioBench = { notes, compare: Boolean(saved.compare), draft: Boolean(saved.draft), faces: Boolean(saved.faces), picks: (saved.picks || []).map((id) => String(id).split("/").pop()),
       at: { inputs: null, outputs: null }, grid: { inputs: false, outputs: false }, asking: null };
   }
   return node.studioBench;
@@ -377,7 +425,7 @@ function saveBench(node) {
     bench.picks = bench.picks.filter((id) => known.has(id));
     bench.notes = Object.fromEntries(Object.entries(bench.notes).filter(([id]) => known.has(id)));
   }
-  widget(node, "state").value = JSON.stringify({ picks: bench.picks, compare: bench.compare, draft: bench.draft, notes: bench.notes });
+  widget(node, "state").value = JSON.stringify({ picks: bench.picks, compare: bench.compare, draft: bench.draft, faces: bench.faces, notes: bench.notes });
 }
 /** Puts a picture of the folder in the centre of its carousel. */
 function show(node, id) {
@@ -518,6 +566,13 @@ function setupStudio(node) {
     tell(drafts.length > 1 ? `${drafts.length} pictures saved in ${HOME}/Output` : `Saved in ${HOME}/Output: ${drafts[0].id}`);
   }
   const toSlot = async (item, place) => { await assign(node, item, place.key); tell(`Assigned to ${numbered(place)}`); };
+  async function toSheet(items) {
+    await keep(items); // the sheet keeps its pictures after a restart
+    const { name, added } = addToSheet(items);
+    tell(added ? `${added > 1 ? `${added} pictures` : "The picture"} added to ${name}` : `Already in the sheet of ${name}`);
+  }
+  node.studioToSheet = toSheet;
+  node.studioPicked = () => { const all = allOf(node); return readBench(node).picks.map((id) => all.get(id)).filter(Boolean); };
   const showGrid = (side, on) => { readBench(node).grid[side] = on; paint(); if (on) sides[side].grid.reveal(currentOf(node, side)?.id); };
 
   function menu(event, side, id) {
@@ -529,6 +584,8 @@ function setupStudio(node) {
       line(picked ? "Take out of the selection" : "Add to the selection", () => pick([id])),
       null,
       line(`Edit${count}`, (click) => use(click, "edit", items), !resultOf("edit")),
+      line(many ? `Put the character in${count}` : "Put the character in this photo", (click) => use(click, "character", items), !resultOf("character")),
+      line(`Add${count} to the character sheet`, () => toSheet(items), !find(SHEET)),
       line(`Join${count}`, (click) => use(click, "join", items), !many || !resultOf("join")),
       ...Object.keys(LIMITS).map((limit) => line(`Enlarge to ${limit}`, (click) => enlargeTo(click, item, limit), many || !resultOf("upscale") || reached(item, limit))),
       line("Remove background", (click) => use(click, "background", [item]), many || !resultOf("background")),
@@ -592,6 +649,8 @@ function setupStudio(node) {
       title: "Before / after: shows the picture before the flow. Drag the line left and right",
       on: { click: (event) => { event.stopPropagation(); bench.compare = !bench.compare; saveBench(node); paint(); }, dblclick: (event) => event.stopPropagation() } }, el("i")));
     if (centre) fit.append(four(side, true));
+    const face = side === "outputs" && bench.faces && faceBadge(item, centre);
+    if (face) fit.append(face);
     return box;
   }
   /** The button with four squares: from one picture to the whole folder. In the grid it goes back. */
@@ -607,12 +666,12 @@ function setupStudio(node) {
     parts.box.classList.toggle("folder", grid);
     if (grid) {
       if (parts.stage.firstChild !== parts.grid.box) parts.stage.replaceChildren(parts.grid.box);
-      parts.grid.paint(list, { current: item.id, picks: bench.picks, used: usedPictures(), goesTo });
+      parts.grid.paint(list, { current: item.id, picks: bench.picks, used: usedPictures(), goesTo, face: !input && bench.faces ? faceBadge : null });
     } else parts.stage.replaceChildren(...(item
       ? [button("‹", () => show(node, older.id), { off: !older, title: "Older" }), picture(side, older, "aside"), picture(side, item, "centre"), picture(side, newer, "aside"),
         button("›", () => show(node, newer.id), { off: !newer, title: "Newer" })]
       : [el("p", { textContent: folder.problem || (!folder.ready ? "Reading the folder…" : input ? "Load a picture, drop it here, or click here and press Ctrl+V" : "The results appear here") })]));
-    parts.about.textContent = item ? [!item.kept && "DRAFT", item.note || item.id, `${item.width}×${item.height}`, item.seed !== undefined && `seed ${item.seed}`, item.parts > 1 && `${item.parts} joined`]
+    parts.about.textContent = item ? [!item.kept && "DRAFT", item.note || item.id, `${item.width}×${item.height}`, item.seed !== undefined && `seed ${item.seed}`, item.parts > 1 && `${item.parts} joined`, !input && bench.faces && faceText(item)]
       .filter(Boolean).join(" · ") : "";
 
     const asking = bench.asking?.side === side && bench.asking, used = usedPictures(), busy = asking && asking.ids.filter((id) => used.has(id)).map((id) => used.get(id));
@@ -626,7 +685,8 @@ function setupStudio(node) {
     parts.tools.replaceChildren(
       ...(input ? [button("Load", () => picker.click(), { main: true })]
         : drafts ? [button(drafts > 1 ? `Save ${drafts}` : "Save", () => saveAll(items), { main: true, title: "A draft: it is deleted when ComfyUI starts, unless you save it" })] : []),
-      button(items.length > 1 ? `Edit ${items.length}` : "Edit", (event) => use(event, "edit", items), { ...off("edit"), title: how("Opens EDIT with this picture") }), ...Object.keys(LIMITS).map((limit) => {
+      button(items.length > 1 ? `Edit ${items.length}` : "Edit", (event) => use(event, "edit", items), { ...off("edit"), title: how("Opens EDIT with this picture") }),
+      button(items.length > 1 ? `Character ${items.length}` : "Character", (event) => use(event, "character", items), { ...off("character"), title: how("Opens CHARACTER: the person of the sheet takes the place of the one in this photo") }), ...Object.keys(LIMITS).map((limit) => {
         const done = item && reached(item, limit);
         return button(`Enlarge ${limit}`, (event) => enlargeTo(event, item, limit), { off: off("upscale").off || done, title: done ? `Already ${limit}` : how(`Opens ENLARGE, ready for ${LIMITS[limit]}`) });
       }), button("Remove background", (event) => use(event, "background", [item]), { ...off("background"), title: how("Opens REMOVE THE BACKGROUND with this picture") }),
@@ -643,18 +703,36 @@ function setupStudio(node) {
   function paint() {
     const bench = readBench(node), all = allOf(node), picked = bench.picks.map((id) => all.get(id)).filter(Boolean);
     common.replaceChildren(
-      button("Generate from text", (event) => use(event, "generate"), { main: true, off: !resultOf("generate"), title: "Opens GENERATE. Ctrl + click: starts it now" }), el("i", { className: "mlb-line" }),
+      button("Generate from text", (event) => use(event, "generate"), { main: true, off: !resultOf("generate"), title: "Opens GENERATE. Ctrl + click: starts it now" }),
+      button("New character photo", (event) => { delete feeds.character; return use(event, "character"); }, { off: !resultOf("character"), title: "Opens CHARACTER without a photo: the person of the sheet, as the prompt says. Ctrl + click: starts it now" }), el("i", { className: "mlb-line" }),
       el("b", { textContent: `${picked.length} selected` }),
       button("Join selected", (event) => use(event, "join", picked), { off: picked.length < 2 || !resultOf("join"), title: "Select at least two pictures" }),
       button("Edit selected", (event) => use(event, "edit", picked), { off: !picked.length || !resultOf("edit") }),
       button("Clear selection", () => clearPicks(node), { off: !picked.length }),
       el("i", { className: "mlb-line" }), el("button", { type: "button", className: bench.draft ? "on" : "", textContent: bench.draft ? "Drafts: on" : "Drafts: off",
         title: "Off: every result is saved. On: the new results are drafts, deleted when ComfyUI starts unless you save them", on: { click: attempt(() => { bench.draft = !bench.draft; saveBench(node); }) } }),
+      el("button", { type: "button", className: bench.faces ? "on" : "", textContent: bench.faces ? "Face score: on" : "Face score: off",
+        title: "On: every result with an original shows how much its people still look like themselves, from 0 to 100. Green: the same person. Yellow: a little different. Red: another person",
+        on: { click: attempt(() => { bench.faces = !bench.faces; saveBench(node); }) } }),
       el("small", { textContent: "Click: opens the flow · Ctrl + click: starts it" }));
     for (const side of SIDES) paintSide(side);
-    for (const other of app.graph?._nodes || []) if ([INPUT, RESULT, JOINER].includes(other.type)) other.studioRefresh?.();
+    for (const other of app.graph?._nodes || []) if ([INPUT, RESULT, JOINER, SHEET].includes(other.type)) other.studioRefresh?.();
     node.studioOffer();
     painted = signature();
+    if (bench.faces) score();
+  }
+  /** The result in the centre is measured first, then the others that can be seen. */
+  function score() {
+    const list = listOf(node, "outputs"), at = Math.max(0, list.indexOf(list.find((item) => item.id === currentOf(node, "outputs")?.id)));
+    const seen = readBench(node).grid.outputs ? [list[at], ...list] : [list[at], list[at - 1], list[at + 1]];
+    measure([...new Set(seen.filter(Boolean))], (problem) => {
+      if (problem) {
+        readBench(node).faces = false;
+        saveBench(node);
+        tell(`Error: ${problem}`, "bad");
+      }
+      paint();
+    });
   }
   const signature = () => JSON.stringify([folder.stamp, folder.problem, value(node, "state"), Object.keys(FLOWS).map((flow) => Boolean(resultOf(flow))), value(find(SLOTS) || node, "slots")]);
   let painted = "";
@@ -714,6 +792,12 @@ const FILL = { edit: "Press Edit under a picture, or Edit selected", join: "Sele
 function going(flow) {
   const all = sent(flow), many = all.length;
   if (flow === "generate") return { items: [], text: "" };
+  if (flow === "character") {
+    const { node, name, pictures, gone } = character();
+    const text = many ? `${many > 1 ? `${many} photos, one after the other` : `${all[0].id} · ${all[0].width}×${all[0].height}`}` : "No photo: a new one, as the prompt says. To do a photo again press Character under it";
+    if (!node || !pictures.length) return { items: all, text: "First add the pictures of the person in CHARACTER SHEET", stop: true };
+    return gone.length ? { items: all, text: `${name} has a picture that is no longer in the folder: take it out of the sheet`, stop: true } : { items: all, text };
+  }
   if (!many) return { items: [], text: FILL[flow], stop: true };
   if (flow === "join") return { items: all, text: many < 2 ? "Select at least two pictures" : `${many} pictures, in this order`, stop: many < 2 };
   if (flow === "edit" && many > 6) return { items: all, text: `6 pictures at most: here they are ${many}`, stop: true };
@@ -732,8 +816,13 @@ function outcome(flow, items) {
     const maker = owner(flow, "up_to"), size = item && maker && enlarged(item, maker);
     return !item ? "" : size ? `it becomes ${size.join("×")}` : "nothing to enlarge";
   }
-  const maker = ["generate", "edit"].includes(flow) && owner(flow, "size");
+  const maker = ["generate", "edit", "character"].includes(flow) && owner(flow, "size");
   if (!maker) return "";
+  if (flow === "character") {
+    const shape = value(maker, "shape"), like = shape === "automatic" && item, size = like ? [item.width, item.height] : pixels(maker, shape === "automatic" ? "3:4 portrait" : shape);
+    const count = Math.max(1, items.length) * (value(maker, "variations") || 1);
+    return [`${character().name}: ${count} ${count > 1 ? "pictures" : "picture"}`, like && items.length > 1 ? "each as its photo" : `${size.join(" × ")} px`, MODELS[modelOf(flow)]].filter(Boolean).join(" · ");
+  }
   if (flow === "generate") return [`${pixels(maker).join(" × ")} px`, MODELS[modelOf("generate")]].filter(Boolean).join(" · ");
   const size = edited(maker, items), like = !editShape(maker), sheet = !like && value(maker, "shape") === "automatic";
   return [size && `${size.join(" × ")} px`, like && (items.length > 1 ? `as picture ${Math.max(0, baseAt(items)) + 1}` : "as the picture"), maskOf(items) && "only inside the mask", sheet && "shape of the preset",
@@ -779,7 +868,7 @@ function setupInput(node) {
     }
     const key = JSON.stringify([flow, items.map((item) => [item.id, item.version]), at, flow === "edit" && [baseAt(items), presetOf(owner("edit", "base") || node), value(owner("edit", "base") || node, "shape"), maskOf(items)]]);
     // the pins have the type of the flow, so a wrong wire is refused
-    const type = ["edit", "join"].includes(flow) ? "MALAOMBRA_PICTURES" : "IMAGE";
+    const type = ["edit", "join", "character"].includes(flow) ? "MALAOMBRA_PICTURES" : "IMAGE";
     for (const pin of [node.inputs?.find((input) => input.name === "pictures"), node.outputs?.[0]]) if (pin && pin.type !== type) pin.type = type;
     if (key !== drawn) {
       drawn = key;
@@ -800,7 +889,7 @@ function setupResult(node) {
   const seeds = el("label", {}, fresh, " new seed every time");
   const make = el("button", { type: "button", className: "main", on: { click: async () => {
     const flow = flowOf();
-    try { await start(flow, going(flow).items); }
+    try { await begin(flow, going(flow).items); }
     catch (error) { report(flow, `Error: ${error.message || error}`, "bad"); }
     find(STUDIO)?.studioPaint();
   } } });
@@ -819,13 +908,15 @@ function setupResult(node) {
     result.textContent = stop ? text : outcome(flow, items);
     result.classList.toggle("bad", Boolean(stop && items.length));
     result.hidden = !result.textContent;
-    seeds.hidden = !["generate", "edit"].includes(flow);
+    seeds.hidden = !["generate", "edit", "character"].includes(flow);
     fresh.checked = freshSeed(node);
   };
   node.studioRefresh();
 }
 
-const SETUPS = { [STUDIO]: setupStudio, [SLOTS]: setupSlots, [INPUT]: setupInput, [RESULT]: setupResult, [JOINER]: (node) => setupSheet(node, () => sent("join")) };
+const SETUPS = { [STUDIO]: setupStudio, [SLOTS]: setupSlots, [INPUT]: setupInput, [RESULT]: setupResult,
+  [SHEET]: (node) => setupCharacter(node, { selected: () => find(STUDIO)?.studioPicked?.() || [], add: (items) => find(STUDIO).studioToSheet(items), open: (id) => { const studio = find(STUDIO); if (studio) { show(studio, id); visit(studio, false); } } }),
+  [JOINER]: (node) => setupSheet(node, () => sent("join")) };
 
 app.registerExtension({
   name: "malaombra.images",
@@ -836,7 +927,7 @@ app.registerExtension({
   beforeRegisterNodeDef(nodeType, nodeData) {
     if (nodeData.name === "MalaombraEditInstructions") {
       const { malaombra_texts: texts, malaombra_shapes: shapes } = nodeData.input?.required?.task?.[1] || {};
-      [presets, ownShapes] = [texts || {}, shapes || {}];
+      [written, ownShapes] = [texts || {}, shapes || {}];
     }
     const setup = SETUPS[nodeData.name];
     if (!setup) return;
@@ -852,9 +943,10 @@ app.registerExtension({
       const result = executed?.apply(this, arguments), found = output?.malaombra_picture?.[0], studio = find(STUDIO);
       if (found && studio) {
         const { flow, file, width, height, fresh } = found, seen = studio.studioSeen ||= new Set();
-        studio.studioFlow = null;
+        if (left[flow]) left[flow]--;
+        studio.studioFlow = left[flow] ? flow : null;
         // ComfyUI repeats its last answer when nothing changed, so "fresh" counts once
-        report(flow, fresh && !seen.has(file.filename) ? `${FLOWS[flow]} · ${width}×${height}` : "Same settings, same picture: change the seed or the text");
+        report(flow, fresh && !seen.has(file.filename) ? `${FLOWS[flow]} · ${width}×${height}${left[flow] ? ` · ${left[flow]} to go` : ""}` : "Same settings, same picture: change the seed or the text");
         seen.add(file.filename);
         readFolder().then(() => { show(studio, file.filename); }, (error) => report(flow, `Error: ${error.message}`, "bad"));
       }
@@ -879,12 +971,16 @@ app.registerExtension({
       for (const node of Object.values(prompt.output || {})) if (node.class_type === STUDIO) node.inputs.state = "";
       return prompt;
     };
-    const say = (text, kind) => { const studio = find(STUDIO); if (studio?.studioFlow) report(studio.studioFlow, `${FLOWS[studio.studioFlow]} · ${text}`, kind); return studio; };
+    const say = (text, kind) => { const studio = find(STUDIO); if (studio?.studioFlow) report(studio.studioFlow, `${FLOWS[studio.studioFlow]} · ${text}${kind === "work" ? waitingFor(studio.studioFlow) : ""}`, kind); return studio; };
+    /** A flow that stopped: one of its pictures will not come. */
+    const over = (studio) => { if (!studio) return; const flow = studio.studioFlow; if (left[flow]) left[flow]--; if (!left[flow]) studio.studioFlow = null; };
     let step = "";
+    // an empty queue has nothing more to come, also when somebody emptied it
+    api.addEventListener("status", ({ detail }) => { if (detail?.exec_info?.queue_remaining === 0) for (const flow in left) left[flow] = 0; });
     api.addEventListener("executing", ({ detail }) => { step = detail ? stepTitle(detail) : ""; if (step) say(step, "work"); });
     api.addEventListener("progress", ({ detail }) => say(`${step} ${Math.round(100 * detail.value / detail.max)}%`, "work"));
-    api.addEventListener("execution_error", ({ detail }) => { const studio = say(detail.exception_message, "bad"); if (studio) studio.studioFlow = null; });
-    api.addEventListener("execution_interrupted", () => { const studio = say("Stop"); if (studio) studio.studioFlow = null; });
+    api.addEventListener("execution_error", ({ detail }) => { over(say(detail.exception_message, "bad")); });
+    api.addEventListener("execution_interrupted", () => { over(say("Stop")); });
     setInterval(() => { for (const node of app.graph?._nodes || []) if (SETUPS[node.type]) node.studioRefresh?.(); }, 1500);
     setInterval(lookAtClipboard, 2000);
     let twins = "";

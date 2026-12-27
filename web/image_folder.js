@@ -72,8 +72,8 @@ export function pictureGrid(on) {
   return {
     box, zoom,
     columns: () => getComputedStyle(box).gridTemplateColumns.split(" ").length,
-    /** `state` is { current, picks, used, goesTo }: used tells the slot that has a picture, goesTo(id) the flows it goes into. */
-    paint(items, { current, picks, used, goesTo }) {
+    /** `state` is { current, picks, used, goesTo, face }: used tells the slot that has a picture, goesTo(id) the flows it goes into, face(item) its face score. */
+    paint(items, { current, picks, used, goesTo, face }) {
       ids = items.map((item) => item.id);
       const key = items.map((item) => `${item.id}/${item.version}`).join("\n");
       if (key !== drawn) {
@@ -95,6 +95,12 @@ export function pictureGrid(on) {
         node.pick.textContent = order >= 0 ? order + 1 : "";
         node.goes.hidden = !goesTo(item.id);
         node.goes.textContent = `input · ${goesTo(item.id)}`;
+        const score = face?.(item);
+        if (node.face?.textContent !== score?.textContent || node.face?.className !== score?.className) {
+          node.face?.remove();
+          node.face = score || null;
+          if (score) node.append(score);
+        }
         node.badge.textContent = slot ? `slot ${slot}` : item.kept ? "" : "draft";
         node.title = [item.id, `${item.width}×${item.height}`, item.note].filter(Boolean).join("\n");
       }
