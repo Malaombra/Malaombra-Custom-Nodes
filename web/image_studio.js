@@ -10,6 +10,7 @@ import { centres, setupSheet } from "./join_sheet.js";
 import { maskSheet, openMask } from "./mask.js";
 import { wordsOf } from "./loras.js";
 import { LORAS, modelOf } from "./models.js";
+import { SAMPLING, settled } from "./sampling.js";
 import { allTexts, beginsLike, CUSTOM, FILLED, learnTexts, offerRewriting, presets, readPresets, savedFields } from "./presets.js";
 import { followModel, offerTemplate, templateOf } from "./template.js";
 
@@ -182,34 +183,11 @@ function oneSwitch(node) {
     turn("turbo", true);
   }
 }
-/** The settings of the sampler: what turbo wants, what a flow starts from without it, and those of a model that has no turbo. */
-const SAMPLING = ["steps", "cfg", "sampler_name", "scheduler"];
-const TURBO = { krea: [4, 1, "euler", "beta"], qwen: [6, 1, "euler", "simple"] }, SLOW = { krea: [12, 1, "euler", "beta"], qwen: [30, 1, "euler", "simple"] };
-const ALONE = { h3_image: [6, 1, "euler", "simple"] };
-const FIRST = { generate: "krea", edit: "qwen" }; // the model of the settings saved before a flow had more than one
-/**
- * Turning turbo on writes its settings in the fields, turning it off brings back yours. After that they are free to change.
- * Another main model brings its own settings, and those of the one before come back with it.
- */
+/** The switch of turbo and the main model write the settings of the sampler in the fields. After that they are free to change. */
 function settle(node, flow) {
-  const turbo = Boolean(value(node, "turbo")), kept = (node.properties ||= {}), before = kept.malaombraSamplingFor || FIRST[flow], found = flow === "edit" ? editor() : modelOf(flow);
-  const model = TURBO[found] || ALONE[found] ? found : before;
-  const now = () => SAMPLING.map((name) => value(node, name)), changed = model !== before;
-  if (node.studioTurning || turbo === Boolean(kept.malaombraWithTurbo) && !changed) return;
-  let next;
-  if (changed) {
-    const all = kept.malaombraSamplings ||= {}, back = all[model];
-    all[before] = { turbo: Boolean(kept.malaombraWithTurbo), now: now(), own: kept.malaombraSampling };
-    kept.malaombraSampling = back?.own;
-    next = ALONE[model] ? back?.now || ALONE[model] : back?.turbo === turbo ? back.now : turbo ? TURBO[model] : back?.own || SLOW[model];
-  } else if (ALONE[model]) return;
-  else {
-    if (turbo) kept.malaombraSampling = now();
-    next = turbo ? TURBO[model] : kept.malaombraSampling || SLOW[model];
-  }
-  kept.malaombraWithTurbo = turbo;
-  kept.malaombraSamplingFor = model;
-  queueMicrotask(() => SAMPLING.forEach((name, at) => setValue(node, name, next[at]))); // not in the middle of a drawing
+  if (node.studioTurning) return;
+  const next = settled(node.properties ||= {}, { flow, found: flow === "edit" ? editor() : modelOf(flow), turbo: Boolean(value(node, "turbo")), now: SAMPLING.map((name) => value(node, name)) });
+  if (next) queueMicrotask(() => SAMPLING.forEach((name, at) => setValue(node, name, next[at]))); // not in the middle of a drawing
 }
 /** The two switches and the settings of a flow. */
 function sampling(node, flow) {
