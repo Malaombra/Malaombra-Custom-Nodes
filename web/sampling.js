@@ -30,3 +30,8 @@ export function settled(kept, { flow, found, turbo, now }) {
   kept.malaombraSamplingFor = model;
   return next;
 }
+
+/** The lists that ComfyUI gives are long: only these are offered. */
+const SHOWN = { scheduler: ["simple", "beta"] };
+/** The list of a field. One that the workflow already has stays in it. */
+export const offered = (name, all, now) => SHOWN[name] ? all.filter((one) => SHOWN[name].includes(one) || one === now) : all;

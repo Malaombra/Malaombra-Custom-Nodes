@@ -2,6 +2,7 @@ import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
 import { clock, copy, copyPreview, el, find, groupOf, panel, run, setValue, value, viewUrl, widget, work } from "./common.js";
 import { setupLoras } from "./loras.js";
+import { testing } from "./grid.js";
 
 const SHOT = "MalaombraStudioShot", DIRECTOR = "MalaombraStudioDirector", SLOTS = "MalaombraSceneReferences";
 
@@ -400,10 +401,11 @@ app.registerExtension({
     api.addEventListener("malaombra.studio", ({ detail }) => mark(detail.node, { scene: detail.scene,
       text: `${detail.phase} · ${detail.step}${detail.total > 1 ? ` · clip ${detail.index + 1}/${detail.total}` : ""}…` }));
     api.addEventListener("execution_error", ({ detail }) => {
+      if (testing(detail?.prompt_id)) return; // a test grid goes on by itself
       stop(detail.exception_message);
       if (byId(detail.node_id)?.studioRefresh) mark(detail.node_id, { error: true, text: `Error: ${detail.exception_message}` });
     });
-    api.addEventListener("execution_interrupted", () => stop("interrupted"));
+    api.addEventListener("execution_interrupted", ({ detail }) => { if (!testing(detail?.prompt_id)) stop("interrupted"); });
     api.addEventListener("execution_success", () => { for (const id of [...work.keys()]) if (!work.get(id).error) mark(id, null); });
     setInterval(() => { for (const node of app.graph?._nodes || []) if (node.type !== DIRECTOR && SETUPS[node.type]) node.studioRefresh?.(); }, 1500);
   },

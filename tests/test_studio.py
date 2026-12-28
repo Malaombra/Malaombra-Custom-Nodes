@@ -41,6 +41,7 @@ models = importlib.import_module("malaombra_pack.malaombra.models")
 triggers = importlib.import_module("malaombra_pack.malaombra.triggers")
 routes = importlib.import_module("malaombra_pack.malaombra.routes")
 takes = importlib.import_module("malaombra_pack.malaombra.takes")
+trials = importlib.import_module("malaombra_pack.malaombra.trials")
 
 
 def picture(name="", owner=""):
@@ -985,6 +986,86 @@ class Shelf(unittest.TestCase):
     def names(self):
         return sorted(path.relative_to(shelf.root()).as_posix() for path in shelf.files())
 
+    def test_a_grid_of_tests(self):
+        grid = load_nodes("grid").TestGrid
+        job = lambda name, column=0, row=0: {"7": {"class_type": trials.NODE, "inputs": {"image": ["3", 0], "request": json.dumps({"grid": name, "column": column, "row": row})}}}
+
+        class Queue:
+            running, queue, stopped = [], [], []
+
+            def get_current_queue_volatile(self):
+                return self.running, list(self.queue)
+
+            def delete_queue_item(self, function):
+                found = next((item for item in self.queue if function(item)), None)
+                return bool(found) and not self.queue.remove(found)
+
+            def interrupt_if_running(self, job):
+                self.stopped.append(job)
+
+        queue, sides = Queue(), {"columns": {"field": "scheduler", "label": "scheduler", "values": ["simple", "beta"]}, "rows": {"field": "steps", "label": "steps", "values": [8, 20]}}
+        self.assertEqual(trials.listing(queue)["tests"], [])
+        name, other = trials.create({**sides, "note": "cfg 1"})["id"], trials.create(sides)["id"]
+        self.assertNotEqual(name, other)
+        queue.running, queue.queue = [(1, "a", job(name))], [(2, "b", job(name, 1)), (3, "c", {"1": {"class_type": "KSampler", "inputs": {}}}), (4, "d", job(other))]
+        self.assertEqual(trials.waiting(queue), {name: 2, other: 1})
+
+        run = lambda **cell: grid.execute(torch.full((1, 20, 30, 3), 0.5), request=json.dumps({"grid": name, "column": 0, "row": 0, **cell}))
+        ask = lambda **cell: grid.check_lazy_status(request=json.dumps({"grid": name, "column": 0, "row": 0, **cell}))
+        self.assertEqual((ask(), ask(column=2), ask(grid="20200101-000000"), ask(grid="../Output"), grid.check_lazy_status()), (["image"], [], [], [], []))
+        for cell in ({}, {"row": 1}):
+            grid.fingerprint_inputs(request=json.dumps({"grid": name, "column": 0, "row": 0, **cell}))
+            run(**cell)
+        run(column=5)  # not in the grid: nothing is written
+        self.assertEqual(ask(), [])  # it is there: it is not made again
+        trials.fail(name, 1, 1, "This sampler does not work")
+        found = next(test for test in trials.listing(queue)["tests"] if test["id"] == name)
+        self.assertEqual((found["waiting"], found["note"], sorted(found["cells"]), found["cells"]["1-1"]), (2, "cfg 1", ["0-0", "0-1", "1-1"], {"problem": "This sampler does not work"}))
+        self.assertEqual((found["cells"]["0-0"]["width"], "seconds" in found["cells"]["0-0"], "seconds" in found["cells"]["0-1"]), (30, False, True))  # the first one also loads the models
+        stamp = trials.listing(queue)["stamp"]
+        self.assertEqual(trials.listing(queue, stamp), {"stamp": stamp})
+        self.assertEqual(self.names(), [])  # never in the carousels
+        self.assertEqual(trials.picture(name, 0, 1).parent.parent, trials.root())
+        with self.assertRaises(FileNotFoundError):
+            trials.picture(name, 1, 1)
+
+        trials.stop(queue, name)
+        self.assertEqual(([item[1] for item in queue.queue], queue.stopped), (["c", "d"], ["a"]))  # the other jobs stay
+        for bad in ({}, {**sides, "rows": {"field": "steps", "values": []}}, {**sides, "rows": {"field": "a/b", "values": [1]}}, {**sides, "rows": {"field": "seed", "values": list(range(501))}}):
+            with self.assertRaises(ValueError):
+                trials.create(bad)
+        for path in ("..", "../Output", None, "20200101-000000/.."):
+            with self.assertRaises(ValueError):
+                trials.remove(queue, path)
+
+    def test_a_cell_is_written_whole_and_only_a_changed_grid_is_read_again(self):
+        from unittest import mock
+
+        queue, side = types.SimpleNamespace(get_current_queue_volatile=lambda: ([], [])), {"field": "steps", "label": "steps", "values": [8, 20]}
+        name = trials.create({"columns": side, "rows": {"field": "", "values": [""]}})["id"]
+        asked = lambda column: {"grid": name, "column": column, "row": 0}
+
+        def half(path, *_, **__):
+            path.write_bytes(b"half")
+            raise OSError("disk full")
+
+        with mock.patch.object(trials.takes, "save_frame", half), self.assertRaises(OSError):
+            trials.store(torch.rand(1, 8, 12, 3), asked(0))
+        self.assertTrue(trials.wanted(asked(0)))
+        self.assertEqual([path.name for path in trials.place(name).iterdir()], [trials.PLAN])
+        trials.store(torch.rand(1, 8, 12, 3), asked(0))
+        self.assertEqual(list(trials.listing(queue)["tests"][0]["cells"]), ["0-0"])
+        with mock.patch.object(trials.gallery, "about", side_effect=AssertionError("read again")):
+            self.assertEqual(list(trials.listing(queue)["tests"][0]["cells"]), ["0-0"])
+        trials.fail(name, 1, 0, "no")
+        self.assertEqual(trials.listing(queue)["tests"][0]["cells"]["1-0"], {"problem": "no"})
+
+    def test_a_smaller_picture_for_a_test(self):
+        images, sizes = load_nodes("images"), lambda found: [tuple(one.shape[1:3]) for one in found]
+        path = shelf.store(torch.rand(1, 300, 200, 3), "Edited")
+        run = lambda **more: images.ImageStudio.execute(request=json.dumps({"flow": "edit", "pictures": [{"filename": path.name, "type": "studio"}], **more})).result[0]
+        self.assertEqual((sizes(run()), sizes(run(most=150)), sizes(run(most=1000))), ([(300, 200)], [(150, 100)], [(300, 200)]))
+
     def test_the_presets_that_the_user_changed(self):
         presets = importlib.import_module("malaombra_pack.malaombra.presets")
         images = load_nodes("images")
@@ -1044,13 +1125,18 @@ class Shelf(unittest.TestCase):
         image = torch.full((1, 8, 12, 3), 0.5)
         made = shelf.store(image, "Edited", draft=True)
         self.assertEqual(made.parent.name, "Drafts")
-        self.assertEqual(shelf.store(image.clone(), "Enlarged", draft=True), made)
         kept = shelf.keep(made.name)
         self.assertEqual((shelf.find(made.name), shelf.keep(made.name), len(self.names())), (kept, kept, 1))
         self.assertEqual(kept.parent.name, "Output")
         self.assertEqual(library.shown_picture({"filename": made.name}).shape, (1, 8, 12, 3))
         self.assertEqual(library.kept_picture(f"Image Studio/{made.name}", "slot 1").shape, (1, 8, 12, 3))
-        self.assertEqual(shelf.store(image, "Edited", draft=True), kept)
+
+    def test_a_picture_made_again_is_another_file(self):
+        image = torch.full((1, 8, 12, 3), 0.5)
+        made = [shelf.store(image, title, draft=draft).name for title, draft in (("Edited", False), ("Edited", False), ("Enlarged", True))]
+        self.assertEqual((len(set(made)), len(self.names())), (3, 3))
+        for name in made:
+            self.assertRegex(name, r"-[0-9a-f]{16}\.png$")  # what the start looks for among the drafts
 
     def test_a_result_is_saved_unless_a_draft_was_asked(self):
         images = load_nodes("images")
@@ -1059,8 +1145,8 @@ class Shelf(unittest.TestCase):
         make(0.4, draft=True)
         folders = lambda: [name.split("/")[0] for name in self.names()]
         self.assertEqual(folders(), ["Drafts", "Output"])
-        make(0.4)  # the same picture again, now to keep: it leaves the drafts
-        self.assertEqual(folders(), ["Output", "Output"])
+        make(0.4)  # the same settings again, now to keep
+        self.assertEqual(folders(), ["Drafts", "Output", "Output"])
 
     def test_a_start_empties_the_drafts_and_takes_the_old_pictures(self):
         made = shelf.store(torch.zeros(1, 8, 12, 3), "Edited", draft=True)

@@ -17,7 +17,7 @@ from .malaombra import area, character as person, faces, library, people, preset
 from .malaombra.bridge import run_node
 from .malaombra import loras as lora_files
 from .malaombra.models import FILES, FLOWS, LORAS, apply_loras
-from .malaombra.pictures import SHAPES, board, canvas, cover, crop_square, head_box, parse_colour, place, plain, resize, subject_box
+from .malaombra.pictures import SHAPES, board, canvas, cover, crop_square, head_box, parse_colour, place, plain, resize, subject_box, within
 
 Models = io.Custom("MALAOMBRA_MODELS")
 Loras = io.Custom("MALAOMBRA_LORAS")
@@ -965,6 +965,8 @@ class ImageStudio(io.ComfyNode):
         pictures = [library.shown_picture(file, transparent=flow == "join") for file in wanted.get("pictures") or []]
         sheet = wanted.get("sheet") if flow == "edit" else None
         pictures = Chosen(for_a_sheet(pictures, sheet) if sheet and pictures else pictures, sheet, wanted.get("roles") or (), str(wanted.get("prompt") or ""))
+        if most := wanted.get("most"):  # a test of the settings may be smaller than the picture
+            pictures[:] = [within(picture, int(most)) for picture in pictures]
         if flow == "join" and len(pictures) < 2:
             raise ValueError("Select at least two pictures to join")
         # the flows that were not asked for stay still, also when the whole workflow runs
@@ -1040,11 +1042,10 @@ class StudioResult(io.ComfyNode):
             path, made = people.store_new(image, asked.get("person"), about)
             return io.NodeOutput(ui={"malaombra_picture": [{
                 "flow": flow, "person": asked["person"], "filename": path.name, "score": made.get("score"), "why": made.get("why"), "width": image.shape[2], "height": image.shape[1]}]})
-        known = {path.name for path in shelf.files()}
         path = shelf.store(image, MADE[flow], about, draft=bool(asked.get("draft")))
         return io.NodeOutput(ui={"malaombra_picture": [{
             "flow": flow, "width": image.shape[2], "height": image.shape[1],
-            "file": {"filename": path.name, "type": "studio"}, "fresh": path.name not in known, "then": asked.get("then")}]})
+            "file": {"filename": path.name, "type": "studio"}, "then": asked.get("then")}]})
 
 
 NODE_CLASS_MAPPINGS = {node.define_schema().node_id: node for node in (

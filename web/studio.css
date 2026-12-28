@@ -124,3 +124,12 @@
 .mlb-warning { margin:0; padding:8px; border-radius:6px; background:#6b2f2a; text-align:center; } .mlb-card label input[type=number] { width:48px; }
 .mlb-goes select.mlb-role { position:absolute; top:var(--top); left:var(--side); max-width:calc(100% - 60px); min-height:24px; padding:0 6px; border-radius:12px; border-color:#8fc0f5; background:#2f7fd6; color:#fff; }
 .mlb-cast .mlb-stage { grid-template-columns:auto minmax(0,1fr) auto; }
+/* the test grid */
+.mlb-picks { flex:1 1 0; min-height:60px; display:flex; flex-direction:column; gap:6px; padding:6px; border-radius:6px; background:#17201a; overflow-y:auto; } .mlb-picks b { margin-right:4px; } .mlb-picks .mlb-bar input[type=text] { flex:1 1 0; }
+.mlb button.mlb-chip { min-height:22px; padding:0 8px; border-radius:11px; color:#aaa; } .mlb button.mlb-chip.on { border-color:#5fb878; background:#22352a; color:#fff; }
+.mlb-card .mlb-oneline select { flex:1 1 0; min-width:0; } .mlb-card .mlb-oneline .mlb-set { flex:1 1 0; min-width:0; }
+.mlb-test { flex:1 1 0; min-height:0; display:grid; grid-template-columns:max-content repeat(var(--columns), var(--tile)); align-content:start; gap:8px; padding:0 8px 8px 0; border-radius:6px; background:#0c0c0c; overflow:auto; user-select:none; }
+.mlb-test>b { z-index:2; padding:8px 10px; background:#17201a; } .mlb-across, .mlb-corner { position:sticky; top:0; text-align:center; } .mlb-down, .mlb-corner { position:sticky; left:0; } .mlb-down span { position:sticky; top:44px; } .mlb-test>.mlb-corner { z-index:3; color:#aaa; font-weight:normal; }
+.mlb-cell { min-width:0; display:flex; flex-direction:column; gap:4px; } .mlb-cell p { flex:1; min-height:60px; margin:0; padding:10px; display:grid; place-items:center; border:1px dashed #444; border-radius:6px; color:#777; text-align:center; } .mlb-cell p.bad { color:#ef8a80; }
+.mlb-lens { position:relative; aspect-ratio:var(--shape); border-radius:4px; background:#161616; overflow:hidden; touch-action:none; } .mlb-lens img { position:absolute; inset:0; width:100%; height:100%; transform-origin:0 0; transform:translate(var(--x),var(--y)) scale(var(--zoom)); } .mlb-blur .mlb-lens img { filter:blur(14px); }
+.mlb-cell .mlb-bar button { min-height:22px; padding:0 8px; }

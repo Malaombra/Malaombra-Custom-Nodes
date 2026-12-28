@@ -48,6 +48,13 @@ def resize(image: torch.Tensor, width: int, height: int) -> torch.Tensor:
         image[..., :3].movedim(-1, 1), width, height, "lanczos", "disabled").movedim(1, -1).clamp(0, 1)
 
 
+def within(image: torch.Tensor, most: int) -> torch.Tensor:
+    """The same picture, with its long side at most this long."""
+    height, width = image.shape[1:3]
+    scale = most / max(width, height)
+    return image if scale >= 1 else resize(image, max(1, round(width * scale)), max(1, round(height * scale)))
+
+
 def cover(image: torch.Tensor, width: int, height: int) -> torch.Tensor:
     """The picture over the whole new size, never stretched: what is too much falls outside, the same on both sides."""
     scale = max(width / image.shape[2], height / image.shape[1])

@@ -229,7 +229,6 @@ def store_new(image, name: str, about: dict) -> tuple[Path, dict]:
     folder.mkdir(parents=True, exist_ok=True)
     known = next((found for group in ("face", "emotions", "body") if (found := files(name, group))), [])
     about = {**about, **faces.alike(image, known)}
-    path = folder / f"{name}-{takes.fingerprint(image.mul(255).round())[:16]}.png"
-    if not path.exists():
-        takes.save_frame(path, image[0], pnginfo=gallery.noted(about))
+    path = folder / f"{name}{shelf.ending(image, folder.iterdir())}"
+    takes.save_frame(path, image[0], pnginfo=gallery.noted(about))
     return path, about

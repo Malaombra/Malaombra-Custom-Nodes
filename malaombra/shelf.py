@@ -85,16 +85,24 @@ def add(data: bytes, title: str) -> Path:
 
 
 def store(image, made: str, about: dict | None = None, *, draft=False) -> Path:
-    """Stores the result of a flow, with a line inside the file that says how it was made. The same pixels keep the same file."""
+    """Stores the result of a flow, with a line inside the file that says how it was made. A picture made again is another file."""
     from . import gallery, takes
 
-    ending = f"-{takes.fingerprint(image.mul(255).round())[:16]}.png"
-    for path in files():
-        if path.name.endswith(ending):
-            return path if draft else keep(path.name)
-    path = folder(DRAFTS if draft else OUTPUT) / f"{made}{ending}"
+    path = folder(DRAFTS if draft else OUTPUT) / f"{made}{ending(image, files())}"
     takes.save_frame(path, image[0], pnginfo=gallery.noted(about))
     return path
+
+
+def ending(image, there) -> str:
+    """The end of the name of a new picture: it comes from the pixels, and no picture that is `there` has the same."""
+    from . import takes
+
+    pixels, taken, turn = takes.fingerprint(image.mul(255).round()), {path.name[-21:] for path in there}, 1
+    end = f"-{pixels[:16]}.png"
+    while end in taken:
+        turn += 1
+        end = f"-{hashlib.sha256(f'{pixels} {turn}'.encode()).hexdigest()[:16]}.png"
+    return end
 
 
 def keep(name) -> Path:

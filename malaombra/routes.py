@@ -7,7 +7,7 @@ from pathlib import Path
 import re
 import shutil
 
-from . import faces, gallery, loras, models, people, presets, shelf, triggers
+from . import faces, gallery, loras, models, people, presets, shelf, trials, triggers
 from .takes import FOLDER
 
 SAVED = "MiniMax Studio"
@@ -142,6 +142,33 @@ def register():
             raise web.HTTPNotFound()
         data = await request.json()
         return await answer(action, *(data.get(field) for field in fields))
+
+    @routes.get("/malaombra/studio/tests")
+    async def tests(request):
+        return await answer(trials.listing, PromptServer.instance.prompt_queue, request.query.get("stamp", ""))
+
+    @routes.get("/malaombra/studio/tests/picture")
+    async def test_picture(request):
+        asked = request.query
+        try:
+            path = trials.picture(asked.get("id"), int(asked.get("column", "")), int(asked.get("row", "")))
+            if asked.get("small"):
+                async with drawing:
+                    path = await asyncio.to_thread(gallery.small, path)
+        except (ValueError, OSError):
+            return web.json_response({"gone": True}, status=404)
+        return web.FileResponse(path, headers={"Cache-Control": "max-age=604800"})  # its address changes with the file
+
+    @routes.post("/malaombra/studio/tests/{action}")
+    async def test_action(request):
+        here(request)
+        data, queue = await request.json(), PromptServer.instance.prompt_queue
+        data = data if isinstance(data, dict) else {}
+        action = {"new": lambda: trials.create(data), "stop": lambda: trials.stop(queue, data.get("id")), "remove": lambda: trials.remove(queue, data.get("id")),
+                  "failed": lambda: trials.fail(data.get("id"), data.get("column"), data.get("row"), data.get("message"))}.get(request.match_info["action"])
+        if action is None:
+            raise web.HTTPNotFound()
+        return await answer(action)
 
     @routes.post("/malaombra/studio/remove")
     async def remove(request):

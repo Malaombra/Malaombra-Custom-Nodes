@@ -1,6 +1,6 @@
 import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
-import { ask, el, find, govern, groupOf, overCanvas, panel, setValue, stepTitle, value, viewUrl, visit, widget } from "./common.js";
+import { ask, copy, el, find, govern, groupOf, overCanvas, panel, setValue, stepTitle, value, viewUrl, visit, widget } from "./common.js";
 import { addToSheet, character, setupCharacter, SHEET } from "./character.js";
 import { GROUPS, readPeople } from "./people.js";
 import { countDown, keyOf, learnSheets, makingFor, sheetCard, sheetOf, sheetsLeft, underway } from "./sheets.js";
@@ -10,7 +10,9 @@ import { centres, setupSheet } from "./join_sheet.js";
 import { maskSheet, openMask } from "./mask.js";
 import { wordsOf } from "./loras.js";
 import { LORAS, modelOf } from "./models.js";
-import { SAMPLING, settled } from "./sampling.js";
+import { offered, SAMPLING, settled } from "./sampling.js";
+import { GRID, setupGrid, testing, watchTests } from "./grid.js";
+import { again } from "./again.js";
 import { allTexts, beginsLike, CUSTOM, FILLED, learnTexts, offerRewriting, presets, readPresets, savedFields } from "./presets.js";
 import { followModel, offerTemplate, templateOf } from "./template.js";
 
@@ -193,6 +195,17 @@ function settle(node, flow) {
 function sampling(node, flow) {
   if (!(flow === "edit" && withH3())) oneSwitch(node);
   settle(node, flow);
+}
+/** Only the samplers and the schedulers that are worth choosing. ComfyUI makes the fields again now and then, with the whole list. */
+function shortLists(node) {
+  for (const name of ["sampler_name", "scheduler"]) {
+    const item = widget(node, name), all = item?.options?.values;
+    if (!Array.isArray(all)) continue;
+    const few = offered(name, all, item.value);
+    if (few.length === all.length) continue;
+    item.options.values = few;
+    item.options = item.options; // tells ComfyUI
+  }
 }
 const SIZED = ["shape", "size", "width", "height"], sizeOf = (node) => SIZED.map((name) => value(node, name));
 const within = (side) => Math.max(256, Math.min(4096, near16(side)));
@@ -481,6 +494,77 @@ function start(flow, items = [], { shown, sheet, prompt } = {}) {
   starting = turn.catch(() => { const studio = find(STUDIO); if (studio) studio.studioFlow = null; });
   return turn;
 }
+
+// -- the test grid ------------------------------------------------------------------
+
+/** Turbo writes its settings first, then these values go over them. */
+async function writeCell(maker, { turbo, ...values }) {
+  if (turbo !== undefined && turbo !== value(maker, "turbo")) {
+    setValue(maker, "turbo", turbo);
+    for (let turn = 0; turn < 2; turn++) { // first the switches move, then the settings
+      sampling(maker, "edit");
+      await null;
+    }
+  }
+  for (const [name, one] of Object.entries(values)) setValue(maker, name, one);
+}
+/** The pixels of a test whose long side is at most `most`. */
+function tested(maker, items, most) {
+  const size = edited(maker, items), scale = most && size ? Math.min(1, most / Math.max(...size)) : 1;
+  return size?.map((side) => editShape(maker) && scale < 1 ? within(side * scale) : Math.round(side * scale));
+}
+const REMEMBERED = ["malaombraWithTurbo", "malaombraSampling", "malaombraSamplings", "malaombraSamplingFor", "malaombraTurbo"]; // what `settle` and `oneSwitch` keep
+/** The pictures of a grid: EDIT as it is now, with other values for each cell. Then its fields are again as they were. */
+function startTests({ most, cells, send }) {
+  const turn = starting.then(async () => {
+    const maker = owner("edit", "turbo"), studio = find(STUDIO), halt = TESTED.stop();
+    if (halt || !studio) throw new Error(halt || "The Image Studio is not in the workflow");
+    const { items } = going("edit"), own = most && editShape(maker) && tested(maker, items, most), asked = widget(studio, "request"), last = asked.value;
+    const fields = [...SIZED, ...SAMPLING, "denoise", "seed", "negative", "turbo"].map((name) => [name, value(maker, name)]), kept = copy(maker.properties ||= {});
+    const back = () => {
+      for (const [name, one] of fields) setValue(maker, name, one);
+      for (const name of REMEMBERED) if (name in kept) maker.properties[name] = copy(kept[name]); else delete maker.properties[name];
+    };
+    wake(resultOf("edit"));
+    maker.studioSizing = true; // a smaller size is not one written by hand
+    try {
+      writeMask(items, "edit");
+      asked.value = JSON.stringify({ flow: "edit", pictures: items.map((item) => item.file), ...(most && !own ? { most } : {}) });
+      for (const cell of cells) {
+        back();
+        if (own) for (const [name, one] of [["shape", CUSTOM], ["width", own[0]], ["height", own[1]]]) setValue(maker, name, one);
+        await writeCell(maker, cell.values);
+        await send(cell);
+      }
+    } finally {
+      back();
+      asked.value = last;
+      maker.studioSize = sizeOf(maker);
+      maker.studioSizing = false;
+    }
+  });
+  starting = turn.catch(() => {});
+  return turn;
+}
+/** What the test grid needs to know of EDIT. */
+const TESTED = {
+  maker: () => owner("edit", "turbo"),
+  unable() {
+    const maker = owner("edit", "turbo"), hidden = maker ? RULES.edit(maker).hidden : {};
+    return Object.keys(hidden).filter((name) => hidden[name]).concat(maker && value(maker, "negative") ? ["turbo"] : []); // one excludes the other
+  },
+  stop() {
+    const maker = owner("edit", "turbo"), { stop, text } = going("edit");
+    return !maker ? "EDIT is not in the workflow" : sheetOf(maker) ? "A character sheet has its own pictures: choose another preset in EDIT" : stop ? text : "";
+  },
+  about(fields, most) {
+    const maker = owner("edit", "turbo"), both = fields.includes("turbo") && !withH3(), one = (name, say) => !fields.includes(name) && !(both && SAMPLING.includes(name)) && say(value(maker, name));
+    return [MODELS[editor()], tested(maker, going("edit").items, most)?.join(" × ") + " px", both && "the settings of turbo and of no turbo", !withH3() && one("turbo", (on) => on ? "turbo" : "no turbo"), one("steps", (steps) => `${steps} steps`), one("cfg", (cfg) => `cfg ${cfg}`),
+      one("sampler_name", String), one("scheduler", String), one("denoise", (denoise) => denoise < 1 && `denoise ${denoise}`), one("seed", (seed) => `seed ${seed}`)].filter(Boolean).join(" · ");
+  },
+  start: startTests,
+  use: (values) => { const maker = owner("edit", "turbo"); if (maker) writeCell(maker, values).then(() => visit(maker, false)); },
+};
 
 // -- the Image Studio ---------------------------------------------------------------
 
@@ -1033,6 +1117,7 @@ function setupResult(node) {
     const flow = flowOf(), maker = RULES[flow] && owner(flow, RULED[flow]), { items, text, stop } = going(flow);
     if (maker) govern(maker, RULES[flow]);
     if (maker) TEMPLATES[flow]?.(maker);
+    if (maker) shortLists(maker);
     // also when the maker is out of the view, and so its rules are not read
     if (flow === "edit" && maker) fillPrompt(maker);
     if (flow === "detailer" && maker) fillWay(maker);
@@ -1053,7 +1138,7 @@ function setupResult(node) {
   node.studioRefresh();
 }
 
-const SETUPS = { [STUDIO]: setupStudio, [SLOTS]: setupSlots, [INPUT]: setupInput, [RESULT]: setupResult,
+const SETUPS = { [STUDIO]: setupStudio, [SLOTS]: setupSlots, [INPUT]: setupInput, [RESULT]: setupResult, [GRID]: (node) => setupGrid(node, TESTED),
   [SHEET]: (node) => setupCharacter(node, { busy: (name) => makingFor(name) || left.character > 0, selected: () => find(STUDIO)?.studioPicked?.() || [], sent: async (id) => { await readFolder(); const studio = find(STUDIO); if (studio) { show(studio, id); visit(studio, false); } } }),
   [JOINER]: (node) => setupSheet(node, () => sent("join")) };
 
@@ -1084,7 +1169,7 @@ app.registerExtension({
     if (nodeData.name === RESULT) nodeType.prototype.onExecuted = function (output) {
       const result = executed?.apply(this, arguments), found = output?.malaombra_picture?.[0], studio = find(STUDIO);
       if (found && studio) {
-        const { flow, file, width, height, fresh, sheet, person, then } = found, seen = studio.studioSeen ||= new Set();
+        const { flow, file, width, height, sheet, person, then } = found, seen = studio.studioSeen ||= new Set();
         if (left[flow]) left[flow]--;
         studio.studioFlow = nextFlow(flow);
         if (sheet || person) { // the pictures of a character go to its sheet, not to the carousels
@@ -1094,9 +1179,8 @@ app.registerExtension({
           readPeople().then(() => { const node = find(SHEET); if (person && character().name === person) node?.studioNew(found.filename); else node?.studioRefresh(); }, (error) => report(flow, `Error: ${error.message}`, "bad"));
           return result;
         }
-        // ComfyUI repeats its last answer when nothing changed, so "fresh" counts once
-        const isNew = fresh && !seen.has(file.filename);
-        report(flow, isNew ? `${FLOWS[flow]} · ${width}×${height}${left[flow] ? ` · ${left[flow]} to go` : ""}` : "Same settings, same picture: change the seed or the text");
+        const isNew = !seen.has(file.filename); // Run gives the last answer again for the flows where nothing changed
+        report(flow, `${FLOWS[flow]} · ${width}×${height}${left[flow] ? ` · ${left[flow]} to go` : ""}`);
         seen.add(file.filename);
         readFolder().then(() => { show(studio, file.filename); return isNew && then ? goOn(file.filename, then) : null; }).catch((error) => report(flow, `Error: ${error.message}`, "bad"));
       }
@@ -1128,18 +1212,26 @@ app.registerExtension({
       for (const node of Object.values(prompt.output || {})) if (node.class_type === STUDIO) node.inputs.state = "";
       return prompt;
     };
+    // A button, and Run for GENERATE, always make the picture. The test grid goes to its own node and is not touched.
+    const queuePrompt = api.queuePrompt;
+    api.queuePrompt = function (number, job, options) {
+      const ends = (options?.partialExecutionTargets || [resultOf("generate")?.id]).filter((id) => job?.output?.[id]?.class_type === RESULT);
+      if (ends.length) again(job.output, ends, `${Date.now()} ${Math.random()}`);
+      return queuePrompt.apply(this, arguments);
+    };
     const say = (text, kind) => { const studio = find(STUDIO); if (studio?.studioFlow) report(studio.studioFlow, `${FLOWS[studio.studioFlow]} · ${text}${kind === "work" ? waitingFor(studio.studioFlow) : ""}`, kind); return studio; };
     /** A flow that stopped: one of its pictures will not come. */
     const over = (studio) => { if (!studio) return; const flow = studio.studioFlow; if (left[flow]) left[flow]--; if (flow === "edit") countDown(); studio.studioFlow = nextFlow(flow); };
     let step = "";
     // an empty queue has nothing more to come, also when somebody emptied it
     api.addEventListener("status", ({ detail }) => { if (detail?.exec_info?.queue_remaining !== 0) return; for (const flow in left) left[flow] = 0; underway.clear(); });
-    api.addEventListener("executing", ({ detail }) => { step = detail ? stepTitle(detail) : ""; if (step) say(step, "work"); });
-    api.addEventListener("progress", ({ detail }) => say(`${step} ${Math.round(100 * detail.value / detail.max)}%`, "work"));
-    api.addEventListener("execution_error", ({ detail }) => { over(say(detail.exception_message, "bad")); });
-    api.addEventListener("execution_interrupted", () => { over(say("Stop")); });
+    api.addEventListener("executing", ({ detail }) => { step = detail ? stepTitle(detail) : ""; if (step && !testing()) say(step, "work"); });
+    api.addEventListener("progress", ({ detail }) => testing() || say(`${step} ${Math.round(100 * detail.value / detail.max)}%`, "work"));
+    api.addEventListener("execution_error", ({ detail }) => { if (!testing(detail?.prompt_id)) over(say(detail.exception_message, "bad")); });
+    api.addEventListener("execution_interrupted", ({ detail }) => { if (!testing(detail?.prompt_id)) over(say("Stop")); });
     setInterval(() => { for (const node of app.graph?._nodes || []) if (SETUPS[node.type]) node.studioRefresh?.(); }, 1500);
     setInterval(lookAtClipboard, 2000);
+    watchTests(() => { for (const node of app.graph._nodes) if (node.type === GRID) node.studioRefresh?.(); });
     let twins = "";
     async function lookAtFolder() {
       const studio = find(STUDIO);
