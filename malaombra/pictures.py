@@ -239,7 +239,7 @@ def place(images: list, sheet: dict, colour=(1.0, 1.0, 1.0), gap: int = 24, max_
 
 
 FACTORS = {"× 2": 2, "× 4": 4, "× 8": 8}
-LIMITS = {"2K (2048 px)": 2048, "4K (4096 px)": 4096}
+LIMITS = {"1K (1024 px)": 1024, "2K (2048 px)": 2048, "4K (4096 px)": 4096}
 NEARLY = 1.05  # a picture within 5% of the limit counts as already there
 
 

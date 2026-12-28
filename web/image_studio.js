@@ -576,7 +576,8 @@ const TESTED = {
 
 /** What the node of the folder needs to know of ENLARGE. */
 const FOLDERS = {
-  limits: Object.values(LIMITS),
+  limits: ["1K (1024 px)", ...Object.values(LIMITS)],
+  usual: LIMITS["2K"],
   stop: () => !owner("upscale", "up_to") ? "ENLARGE is not in the workflow" : !find(STUDIO) ? "The Image Studio is not in the workflow" : "",
   method: () => `method: ${value(owner("upscale", "up_to"), "method")}`,
   start(send) {

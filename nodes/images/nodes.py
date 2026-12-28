@@ -749,7 +749,7 @@ class EnlargeSize(io.ComfyNode):
     def define_schema(cls):
         return io.Schema(
             node_id="MalaombraEnlargeSize", display_name="How Much to Enlarge", category=STEPS,
-            description="Multiplies the size of a picture, up to 2K or 4K on the long side.",
+            description="Multiplies the size of a picture, up to 1K, 2K or 4K on the long side.",
             inputs=[
                 io.Image.Input("image"),
                 io.Combo.Input("upscale", options=list(FACTORS), default="× 2", tooltip="How many times larger each side becomes"),

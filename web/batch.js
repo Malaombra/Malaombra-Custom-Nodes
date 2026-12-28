@@ -39,7 +39,7 @@ export function wordsOf({ id, to, total, done, waiting, stopped, skipped, unread
 
 /** The panel of the node. `on` is ENLARGE: limits its sizes, stop() why it cannot start, method() how it enlarges, start(send) that prepares the job. */
 export function setupBatch(node, on) {
-  const START = { path: "", to: on.limits[0] };
+  const START = { path: "", to: on.usual };
   const kept = () => { try { return { ...START, ...JSON.parse(value(node, "folder") || "{}") }; } catch { return { ...START }; } };
   const keep = (next) => { app.graph.beforeChange?.(node); widget(node, "folder").value = JSON.stringify({ ...kept(), ...next }); app.graph.afterChange?.(node); refresh(); };
   let busy = false, problem = "", left = 0, halted = false;
