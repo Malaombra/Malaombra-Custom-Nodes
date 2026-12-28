@@ -16,6 +16,7 @@ import { again } from "./again.js";
 import { post, sendToTelegram, setupTelegram, TELEGRAM, watchTelegram } from "./telegram.js";
 import { allTexts, beginsLike, CUSTOM, FILLED, learnTexts, offerRewriting, presets, readPresets, savedFields } from "./presets.js";
 import { followModel, offerTemplate, templateOf } from "./template.js";
+import { drawing } from "./row.js";
 
 const JOINER = "MalaombraReferenceBoard", STUDIO = "MalaombraImageStudio", INPUT = "MalaombraStudioInput", RESULT = "MalaombraStudioResult", SLOTS = "MalaombraSceneReferences";
 const FLOWS = { generate: "Generate", edit: "Edit", character: "Character", detailer: "Detailer", join: "Join", upscale: "Enlarge", background: "Background" };
@@ -691,12 +692,21 @@ function setupStudio(node) {
   const button = (label, action, { main, title, off } = {}) => el("button", {
     type: "button", textContent: label, className: main ? "main" : "", title: title || "", disabled: Boolean(off), on: { click: attempt(action) } });
 
+  /** A square button. With several pictures it says how many. `face` is a drawing, or two letters such as 2K. */
+  const icon = (face, name, count, action, { title, off } = {}) => {
+    const made = button("", action, { title: title ? `${name}. ${title}` : name, off });
+    made.className = "mlb-icon";
+    made.ariaLabel = name;
+    made.append(LIMITS[face] ? el("b", { textContent: face }) : drawing(face), ...(count > 1 ? [el("span", { textContent: count })] : []));
+    return made;
+  };
+
   const common = el("div", { className: "mlb-bar mlb-middle" });
   const picker = el("input", { type: "file", accept: "image/*", multiple: true, hidden: true });
   picker.addEventListener("change", attempt(async () => { await upload(node, [...picker.files]); picker.value = ""; }));
   const sides = Object.fromEntries(SIDES.map((side) => {
     const parts = { head: el("div", { className: "mlb-head" }), stage: el("div", { className: "mlb-stage" }), asking: el("div", { className: "mlb-offer mlb-ask" }), about: el("div", { className: "mlb-about" }),
-      tools: el("div", { className: "mlb-bar mlb-middle" }), slot: el("select"), give: el("div", { className: "mlb-bar mlb-middle" }) };
+      tools: el("div", { className: "mlb-bar mlb-middle mlb-tools" }), slot: el("select"), give: el("div", { className: "mlb-bar mlb-middle" }) };
     parts.box = el("section", { className: `mlb-side ${side}` }, parts.head, parts.stage, el("div", { className: "mlb-over up" }, parts.asking), parts.about, parts.tools, parts.give);
     parts.grid = pictureGrid({
       current: (id) => show(node, id),
@@ -708,6 +718,7 @@ function setupStudio(node) {
     parts.box.tabIndex = -1;
     parts.box.addEventListener("click", (event) => { if (event.target !== parts.slot) parts.box.focus({ preventScroll: true }); });
     parts.box.addEventListener("keydown", (event) => press(event, side));
+    parts.box.studioKey = (event) => press(event, side);
     return [side, parts];
   }));
   sides.inputs.box.addEventListener("dragover", (event) => { event.preventDefault(); event.stopPropagation(); });
@@ -746,7 +757,19 @@ function setupStudio(node) {
     return !item ? [] : picks.includes(item.id) ? picks.map((id) => all.get(id)).filter(Boolean) : [item];
   }
   const askDelete = (side, items) => { readBench(node).asking = items.length ? { side, ids: items.map((item) => item.id) } : null; };
-  async function remove({ side, ids }) {
+  /** The key. One picture goes at once, and the Recycle Bin gives it back. Several, or one that the scene uses, are asked first: the key again says yes. */
+  function wipe(side, items) {
+    const { asking } = readBench(node), used = usedPictures();
+    if (asking?.side === side) return remove(asking);
+    return items.length === 1 && !used.has(items[0].id) ? remove({ side, ids: [items[0].id] }) : askDelete(side, items);
+  }
+  let removing = false;
+  async function remove(what) {
+    if (removing) return;
+    removing = true;
+    try { await removeNow(what); } finally { removing = false; }
+  }
+  async function removeNow({ side, ids }) {
     const bench = readBench(node), list = listOf(node, side), at = list.indexOf(list.find((item) => item.id === currentOf(node, side)?.id));
     const next = list.slice(at).find((item) => !ids.includes(item.id)) || list.slice(0, at).reverse().find((item) => !ids.includes(item.id));
     bench.asking = null;
@@ -798,7 +821,7 @@ function setupStudio(node) {
     const act = {
       ArrowLeft: go(-right), ArrowRight: go(right), Home: go(-right * list.length), End: go(right * list.length),
       ...(grid ? { ArrowUp: go(-sides[side].grid.columns()), ArrowDown: go(sides[side].grid.columns()) } : {}),
-      Enter: () => bench.asking ? remove(bench.asking) : showGrid(side, !grid), " ": () => item && pick([item.id]), Delete: () => askDelete(side, targets(item)),
+      Enter: () => bench.asking ? remove(bench.asking) : showGrid(side, !grid), " ": () => item && pick([item.id]), Delete: () => event.repeat || wipe(side, targets(item)),
       Escape: () => { if (bench.asking) bench.asking = null; else if (bench.picks.length) clearPicks(node); else bench.grid[side] = false; },
       ...((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "a" ? { [event.key]: () => pick(list.map((other) => other.id), true) } : {}),
     }[event.key];
@@ -888,15 +911,15 @@ function setupStudio(node) {
     parts.tools.replaceChildren(
       ...(input ? [button("Load", () => picker.click(), { main: true })]
         : drafts ? [button(drafts > 1 ? `Save ${drafts}` : "Save", () => saveAll(items), { main: true, title: "A draft: it is deleted when ComfyUI starts, unless you save it" })] : []),
-      button(items.length > 1 ? `Edit ${items.length}` : "Edit", (event) => use(event, "edit", items), { ...off("edit"), title: how("Opens EDIT with this picture") }),
+      icon("edit", "Edit", items.length, (event) => use(event, "edit", items), { ...off("edit"), title: how("Opens EDIT with this picture") }),
       button(items.length > 1 ? `Character ${items.length}` : "Character", (event) => use(event, "character", items), { ...off("character"), title: how("Opens CHARACTER: this picture is the photo to do again with your character, or gives the pose, the outfit or the place") }),
       button(items.length > 1 ? `Detailer ${items.length}` : "Detailer", (event) => use(event, "detailer", items), { ...off("detailer"), title: how("Opens DETAILER: a second pass that gives this picture more detail, all of it, only the faces or inside a mask") }), ...Object.keys(LIMITS).map((limit) => {
         const done = item && reached(item, limit);
-        return button(`Enlarge ${limit}`, (event) => enlargeTo(event, item, limit), { off: off("upscale").off || done, title: done ? `Already ${limit}` : how(`Opens ENLARGE, ready for ${LIMITS[limit]}`) });
+        return icon(limit, `Enlarge to ${limit}`, 1, (event) => enlargeTo(event, item, limit), { off: off("upscale").off || done, title: done ? `Already ${limit}` : how(`Opens ENLARGE, ready for ${LIMITS[limit]}`) });
       }), button("Remove background", (event) => use(event, "background", [item]), { ...off("background"), title: how("Opens REMOVE THE BACKGROUND with this picture") }),
-      button(items.length > 1 ? `Telegram ${items.length}` : "Telegram", () => toTelegram(items), { off: !item, title: post.place ? `Sends it to ${post.place.title}` : "Sends it to Telegram: first set up the TELEGRAM node" }),
-      button("Open folder", () => ask("open", item ? item.file : {}), { title: "Shows this picture in its folder" }),
-      button(items.length > 1 ? `Delete ${items.length}` : "Delete", () => askDelete(side, items), { off: !item, title: "Moves it to the Recycle Bin" }));
+      icon("telegram", "Telegram", items.length, () => toTelegram(items), { off: !item, title: post.place ? `Sends it to ${post.place.title}` : "Sends it to Telegram: first set up the TELEGRAM node" }),
+      icon("folder", "Open folder", 1, () => ask("open", item ? item.file : {}), { title: "Shows this picture in its folder" }),
+      icon("bin", "Delete", items.length, () => askDelete(side, items), { off: !item, title: "Moves it to the Recycle Bin. The key Delete does it at once" }));
     if (document.activeElement !== parts.slot) {
       const slotsNode = find(SLOTS), slots = slotsNode ? slotsOf(slotsNode) : {}, chosen = parts.slot.value || "1";
       parts.slot.replaceChildren(...PLACES.map((place) => el("option", { value: place.key, selected: place.key === chosen,
@@ -1151,6 +1174,13 @@ function setupResult(node) {
   };
   node.studioRefresh();
 }
+
+/** The key Delete also works with the mouse over a carousel, without a click first. Not in the grid: there the picture under the mouse is another one. */
+addEventListener("keydown", (event) => {
+  const { activeElement: at } = document;
+  if (event.key !== "Delete" || /^(INPUT|SELECT|TEXTAREA)$/.test(at?.tagName) || at?.isContentEditable) return;
+  document.querySelector(".mlb-side:not(.folder):hover")?.studioKey(event);
+}, true);
 
 const SETUPS = { [STUDIO]: setupStudio, [SLOTS]: setupSlots, [INPUT]: setupInput, [RESULT]: setupResult, [GRID]: (node) => setupGrid(node, TESTED),
   [TELEGRAM]: (node) => setupTelegram(node, Object.fromEntries(Object.entries(FLOWS).filter(([flow]) => flow !== "character"))),

@@ -4,13 +4,22 @@ import { widget } from "./common.js";
 
 const BOX = 20, STEP = BOX + 4, room = (count) => count * STEP + 10; // the space that the row leaves for its buttons
 /** The drawings, on a sheet of 16 × 16. */
-export const ICONS = Object.fromEntries(Object.entries({
+const DRAWINGS = {
   folder: "M2 4.5h4l1.5 1.5H14v7.5H2z",
   pencil: "M2.5 13.5l.8-3.3 7.6-7.6 2.5 2.5-7.6 7.6zM9.4 4.1l2.5 2.5",
   save: "M2.5 2.5h8.6l2.4 2.4v8.6h-11zM5 2.5v3.6h5V2.5M4.8 13.5V9.2h6.4v4.3",
   cancel: "M3.5 3.5l9 9M12.5 3.5l-9 9",
   bin: "M2.5 4.5h11M6 4.5V2.5h4v2M4 4.5l.6 9h6.8l.6-9M6.7 7v4M9.3 7v4",
-}).map(([name, path]) => [name, new Path2D(path)]));
+  edit: "M8 3H3v10h10V8M6.3 9.7l.5-2.1 5.4-5.4 1.6 1.6-5.4 5.4z",
+  telegram: "M14 2.5L1.8 7.3l3.7 1.6L7 13.5l2.2-2.6 3.2 2.3zM14 2.5L5.5 8.9",
+};
+export const ICONS = Object.fromEntries(Object.entries(DRAWINGS).map(([name, path]) => [name, new Path2D(path)]));
+/** The same drawings for a panel, as an element of the page. */
+export function drawing(name) {
+  const sheet = document.createElement("template");
+  sheet.innerHTML = `<svg viewBox="0 0 16 16" aria-hidden="true"><path d="${DRAWINGS[name]}"/></svg>`;
+  return sheet.content.firstChild;
+}
 
 /**
  * `buttonsOf(node)` says which buttons there are now: { field: [{ icon, title, press }] }. An empty list gives the row its
