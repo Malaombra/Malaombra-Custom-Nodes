@@ -137,3 +137,4 @@
 /* the square buttons of the carousels */
 .mlb-tools button { min-height:30px; } .mlb-tools button.mlb-icon { display:flex; align-items:center; justify-content:center; gap:5px; min-width:30px; padding:0 5px; }
 .mlb-icon svg { width:18px; height:18px; fill:none; stroke:currentColor; stroke-width:1.3; stroke-linejoin:round; stroke-linecap:round; } .mlb-icon b { font-size:13px; letter-spacing:-.3px; }
+.mlb-path input[type=text] { flex:1 1 0; min-width:0; } .mlb-path button.mlb-icon { display:flex; align-items:center; justify-content:center; flex:0 0 28px; height:28px; padding:0; }

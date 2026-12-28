@@ -3,6 +3,7 @@ import { api } from "../../scripts/api.js";
 import { ask, el, panel, value, widget } from "./common.js";
 import { cells, chosen, lasting, named, numbers, sidesOf, usual } from "./grid_plan.js";
 import { openGrid } from "./grid_view.js";
+import { jobOf, sendLater } from "./later.js";
 
 export const GRID = "MalaombraTestGrid";
 /** The fields of EDIT that a grid can change, with the name that they have there. */
@@ -10,7 +11,6 @@ const FIELDS = { scheduler: "scheduler", sampler_name: "sampler", steps: "steps"
 const WHOLE = ["steps", "seed"], NOTHING = "";
 const EXACT = "as the edit", SMALLER = [768, 1024, 1536].map((side) => `${side} px`);
 const START = { columns: "scheduler", rows: "sampler_name", size: SMALLER[1], picks: {} };
-const LATER = 1e12; // the place in the queue: after everything that is asked for from the other nodes
 
 /** What is in the folder of the tests, the newest first. */
 export const tests = { stamp: "", list: [], ready: false };
@@ -19,10 +19,6 @@ export async function readTests() {
   if (answer.tests) tests.list = answer.tests;
   Object.assign(tests, { stamp: answer.stamp, ready: true });
 }
-const jobs = new Map(); // job of ComfyUI -> its cell, while the page is open
-let turn = 0, current = "";
-/** Whether ComfyUI is working for a grid: how that goes is said here, not on the flows. */
-export const testing = (id = current) => jobs.has(id);
 
 /**
  * The panel of the node. `on` is EDIT: maker() its node, unable() the fields that do not count now, stop() why it cannot start, about(fields, most)
@@ -107,9 +103,7 @@ export function setupGrid(node, on) {
         if (halted) return;
         widget(node, "request").value = JSON.stringify({ grid: id, column, row });
         const { output } = await app.graphToPrompt();
-        // without the workflow: with a hundred jobs ComfyUI would keep a hundred copies of it
-        const { prompt_id: job } = await api.queuePrompt(LATER + ++turn, { output, workflow: {} }, { partialExecutionTargets: [String(node.id)] });
-        jobs.set(job, { id, column, row });
+        await sendLater(node, output, { id, column, row });
         asked--;
         if (asked % 10 === 0) refresh();
       } });
@@ -162,10 +156,9 @@ export function setupGrid(node, on) {
 
 /** Listens to ComfyUI: `changed` is called when a grid has something new. */
 export function watchTests(changed) {
-  api.addEventListener("execution_start", ({ detail }) => { current = detail?.prompt_id || ""; });
   api.addEventListener("execution_error", async ({ detail }) => {
-    const cell = jobs.get(detail?.prompt_id);
-    if (cell) await ask("tests/failed", { ...cell, message: detail.exception_message }).catch(() => {});
+    const cell = jobOf(detail?.prompt_id);
+    if (cell?.type === GRID) await ask("tests/failed", { ...cell, message: detail.exception_message }).catch(() => {});
   });
   async function look() {
     if (document.visibilityState !== "visible" || !app.graph?._nodes?.some((node) => node.type === GRID)) return;

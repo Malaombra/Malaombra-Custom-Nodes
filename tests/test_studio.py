@@ -43,6 +43,7 @@ triggers = importlib.import_module("malaombra_pack.malaombra.triggers")
 routes = importlib.import_module("malaombra_pack.malaombra.routes")
 takes = importlib.import_module("malaombra_pack.malaombra.takes")
 trials = importlib.import_module("malaombra_pack.malaombra.trials")
+batches = importlib.import_module("malaombra_pack.malaombra.batches")
 telegram = importlib.import_module("malaombra_pack.malaombra.telegram")
 vault = importlib.import_module("malaombra_pack.malaombra.vault")
 
@@ -997,6 +998,47 @@ class Shelf(unittest.TestCase):
 
     def names(self):
         return sorted(path.relative_to(shelf.root()).as_posix() for path in shelf.files())
+
+    def test_a_folder_to_enlarge(self):
+        from PIL import Image
+
+        node, bench = load_nodes("batch").BatchEnlarge, load_nodes("images").ImageStudio
+        place = self.base / "photos"
+        (place / "inside").mkdir(parents=True)
+        for name, size in {"a.jpg": (600, 400), "a.png": (100, 100), "large.png": (2048, 100), "larger.webp": (100, 3000), "nearly.png": (2000, 9), "inside/no.png": (9, 9)}.items():
+            Image.new("RGB", size, "red").save(place / name)
+        (place / "broken.png").write_bytes(b"no")
+        (place / "notes.txt").write_text("no")
+        for bad in ({}, {"folder": "photos", "to": "2K (2048 px)"}, {"folder": str(place), "to": "9K"}, {"folder": str(place / "gone"), "to": "2K (2048 px)"}):
+            with self.assertRaises(ValueError):
+                batches.create(bad)
+        made = batches.create({"folder": f'"{place}"', "to": "2K (2048 px)"})
+        self.assertRegex(made["id"], r"^batch-upscale-\d{4}-\d\d-\d\d_\d\d-\d\d-\d\d$")
+        self.assertEqual(made["factors"], ["× 4", "× 8"])
+        self.assertNotEqual(batches.create({"folder": str(place), "to": "4K (4096 px)"})["id"], made["id"])
+        batches._batches.popitem()
+
+        asked = lambda at: {"batch": made["id"], "at": at}
+        job = {"7": {"class_type": batches.NODE, "inputs": {"request": json.dumps(asked(1))}}}
+        queue = types.SimpleNamespace(get_current_queue_volatile=lambda: ([], [(1, "x", job)]))
+        found = bench.execute(request=json.dumps({"flow": "upscale", "batch": asked(0)})).result[2]
+        self.assertEqual(tuple(found.shape), (1, 400, 600, 3))
+        self.assertEqual(node.check_lazy_status(None, "", json.dumps(asked(0))), ["image"])
+        self.assertEqual(node.check_lazy_status(None), [])
+        node.execute(found, "", json.dumps(asked(0)))
+        batches.store(found, asked(1))
+        self.assertEqual(sorted(path.name for path in (shelf.root() / "Output" / made["id"]).iterdir()), ["a (2).png", "a.png"])
+        self.assertEqual(self.names(), [])  # not in the carousels
+        now = batches.state(queue)
+        self.assertEqual([now[key] for key in ("total", "done", "waiting", "skipped", "unread", "stopped")], [2, 2, 1, 3, 1, False])
+        for wrong in ({"batch": "../x", "at": 0}, asked(2), asked("0")):
+            with self.assertRaises(ValueError):
+                batches.store(found, wrong)
+        with self.assertRaisesRegex(ValueError, "Nothing to enlarge: 3 already there"):
+            (place / "a.jpg").unlink(), (place / "a.png").unlink()
+            with self.assertRaisesRegex(ValueError, "'a.jpg' can no longer be opened"):
+                batches.picture(asked(0))
+            batches.create({"folder": str(place), "to": "2K (2048 px)"})
 
     def test_a_grid_of_tests(self):
         grid = load_nodes("grid").TestGrid

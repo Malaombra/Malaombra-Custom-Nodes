@@ -11,7 +11,9 @@ import { maskSheet, openMask } from "./mask.js";
 import { wordsOf } from "./loras.js";
 import { LORAS, modelOf } from "./models.js";
 import { offered, SAMPLING, settled } from "./sampling.js";
-import { GRID, setupGrid, testing, watchTests } from "./grid.js";
+import { GRID, setupGrid, watchTests } from "./grid.js";
+import { BATCH, setupBatch, watchBatch } from "./batch.js";
+import { testing } from "./later.js";
 import { again } from "./again.js";
 import { post, sendToTelegram, setupTelegram, TELEGRAM, watchTelegram } from "./telegram.js";
 import { allTexts, beginsLike, CUSTOM, FILLED, learnTexts, offerRewriting, presets, readPresets, savedFields } from "./presets.js";
@@ -568,6 +570,24 @@ const TESTED = {
   },
   start: startTests,
   use: (values) => { const maker = owner("edit", "turbo"); if (maker) writeCell(maker, values).then(() => visit(maker, false)); },
+};
+
+// -- a folder through ENLARGE -------------------------------------------------------
+
+/** What the node of the folder needs to know of ENLARGE. */
+const FOLDERS = {
+  limits: Object.values(LIMITS),
+  stop: () => !owner("upscale", "up_to") ? "ENLARGE is not in the workflow" : !find(STUDIO) ? "The Image Studio is not in the workflow" : "",
+  method: () => `method: ${value(owner("upscale", "up_to"), "method")}`,
+  start(send) {
+    const turn = starting.then(async () => {
+      wake(resultOf("upscale"));
+      const { output } = await app.graphToPrompt();
+      return { output, places: { bench: find(STUDIO).id, maker: owner("upscale", "up_to").id } };
+    });
+    starting = turn.catch(() => {}); // the other buttons do not wait for the whole folder
+    return turn.then(({ output, places }) => send(output, places));
+  },
 };
 
 // -- the Image Studio ---------------------------------------------------------------
@@ -1182,7 +1202,7 @@ addEventListener("keydown", (event) => {
   document.querySelector(".mlb-side:not(.folder):hover")?.studioKey(event);
 }, true);
 
-const SETUPS = { [STUDIO]: setupStudio, [SLOTS]: setupSlots, [INPUT]: setupInput, [RESULT]: setupResult, [GRID]: (node) => setupGrid(node, TESTED),
+const SETUPS = { [STUDIO]: setupStudio, [SLOTS]: setupSlots, [INPUT]: setupInput, [RESULT]: setupResult, [GRID]: (node) => setupGrid(node, TESTED), [BATCH]: (node) => setupBatch(node, FOLDERS),
   [TELEGRAM]: (node) => setupTelegram(node, Object.fromEntries(Object.entries(FLOWS).filter(([flow]) => flow !== "character"))),
   [SHEET]: (node) => setupCharacter(node, { busy: (name) => makingFor(name) || left.character > 0, selected: () => find(STUDIO)?.studioPicked?.() || [], sent: async (id) => { await readFolder(); const studio = find(STUDIO); if (studio) { show(studio, id); visit(studio, false); } } }),
   [JOINER]: (node) => setupSheet(node, () => sent("join")) };
@@ -1277,6 +1297,7 @@ app.registerExtension({
     setInterval(() => { for (const node of app.graph?._nodes || []) if (SETUPS[node.type]) node.studioRefresh?.(); }, 1500);
     setInterval(lookAtClipboard, 2000);
     watchTests(() => { for (const node of app.graph._nodes) if (node.type === GRID) node.studioRefresh?.(); });
+    watchBatch();
     watchTelegram((mine) => {
       find(TELEGRAM)?.studioRefresh();
       const studio = find(STUDIO);

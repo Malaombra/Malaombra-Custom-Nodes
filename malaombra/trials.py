@@ -11,7 +11,7 @@ from pathlib import Path
 import re
 import time
 
-from . import gallery, shelf, takes
+from . import gallery, jobs, shelf, takes
 
 FOLDER, PLAN, NODE = "Tests", "grid.json", "MalaombraTestGrid"
 MOST = 1000  # the cells of one grid
@@ -107,39 +107,14 @@ def picture(name, column, row) -> Path:
     return path
 
 
-def asked_by(prompt) -> str:
-    """The grid that a job of ComfyUI works for, if any."""
-    for node in (prompt if isinstance(prompt, dict) else {}).values():
-        if isinstance(node, dict) and node.get("class_type") == NODE:
-            try:
-                return json.loads(node["inputs"].get("request") or "{}").get("grid") or ""
-            except (AttributeError, KeyError, TypeError, ValueError):
-                return ""
-    return ""
-
-
 def waiting(queue) -> dict:
-    """grid -> how many of its pictures are still in the queue, also the one that is being made."""
-    count: dict[str, int] = {}
-    for item in [item for part in queue.get_current_queue_volatile() for item in part]:
-        if name := asked_by(item[2]):
-            count[name] = count.get(name, 0) + 1
-    return count
+    """grid -> how many of its pictures are still in the queue."""
+    return jobs.waiting(queue, NODE, "grid")
 
 
 def stop(queue, name) -> dict:
-    """Takes the pictures of one grid out of the queue. The other jobs stay."""
     place(name)
-    while queue.delete_queue_item(lambda item: asked_by(item[2]) == name):
-        pass
-    for item in queue.get_current_queue_volatile()[0]:
-        if asked_by(item[2]) == name:
-            if hasattr(queue, "interrupt_if_running"):
-                queue.interrupt_if_running(item[1])
-            else:
-                import nodes
-
-                nodes.interrupt_processing()
+    jobs.stop(queue, NODE, "grid", name)
     return {}
 
 

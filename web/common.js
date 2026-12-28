@@ -122,7 +122,7 @@ export function overCanvas(element, note = false) {
 }
 
 /** Text widgets that a panel writes: they are saved but not shown. */
-const WRITTEN = ["studio", "state", "request", "rows", "slots", "sheet", "mask", "others", "grid"];
+const WRITTEN = ["studio", "state", "request", "rows", "slots", "sheet", "mask", "others", "grid", "folder"];
 export function panel(node, height, element) {
   overCanvas(element);
   node.addDOMWidget("panel", "malaombra", element, {

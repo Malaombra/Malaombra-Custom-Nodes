@@ -7,7 +7,7 @@ from pathlib import Path
 import re
 import shutil
 
-from . import faces, gallery, loras, models, people, presets, shelf, telegram, trials, triggers
+from . import batches, choose_folder, faces, gallery, loras, models, people, presets, shelf, telegram, trials, triggers
 from .takes import FOLDER
 
 SAVED = "MiniMax Studio"
@@ -166,6 +166,21 @@ def register():
         data = data if isinstance(data, dict) else {}
         action = {"new": lambda: trials.create(data), "stop": lambda: trials.stop(queue, data.get("id")), "remove": lambda: trials.remove(queue, data.get("id")),
                   "failed": lambda: trials.fail(data.get("id"), data.get("column"), data.get("row"), data.get("message"))}.get(request.match_info["action"])
+        if action is None:
+            raise web.HTTPNotFound()
+        return await answer(action)
+
+    @routes.get("/malaombra/studio/batch")
+    async def batch(request):
+        return await answer(batches.state, PromptServer.instance.prompt_queue)
+
+    @routes.post("/malaombra/studio/batch/{action}")
+    async def batch_action(request):
+        here(request)
+        data, queue = await request.json(), PromptServer.instance.prompt_queue
+        data = data if isinstance(data, dict) else {}
+        action = {"choose": lambda: choose_folder.choose(str(data.get("start") or "")), "new": lambda: batches.create(data), "stop": lambda: batches.stop(queue, data.get("id")),
+                  "open": lambda: batches.show(data.get("id"))}.get(request.match_info["action"])
         if action is None:
             raise web.HTTPNotFound()
         return await answer(action)

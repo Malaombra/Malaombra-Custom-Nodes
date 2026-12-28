@@ -236,3 +236,22 @@ def place(images: list, sheet: dict, colour=(1.0, 1.0, 1.0), gap: int = 24, max_
         w, h = max(1, round(w)), max(1, round(h))
         lay(output, images[index], min(round(x), width - w), min(round(y), height - h), w, h)
     return output
+
+
+FACTORS = {"× 2": 2, "× 4": 4, "× 8": 8}
+LIMITS = {"2K (2048 px)": 2048, "4K (4096 px)": 4096}
+NEARLY = 1.05  # a picture within 5% of the limit counts as already there
+
+
+def already(long: int, limit: int) -> bool:
+    return long * NEARLY > limit
+
+
+def enlarged_side(width: int, height: int, factor: int, limit: int) -> int:
+    """The short side after enlarging, or 0 when the picture is within 5% of the limit."""
+    short, long = sorted((width, height))
+    if already(long, limit):
+        return 0
+    if long * factor <= limit:
+        return round(short * factor / 16) * 16
+    return max(16, int(short * limit / long / 16) * 16)

@@ -13,11 +13,11 @@ import torch
 from comfy_api.latest import io
 from comfy_execution.graph_utils import ExecutionBlocker
 
-from .malaombra import area, character as person, faces, library, people, presets, shelf, takes, telegram, triggers
+from .malaombra import area, batches, character as person, faces, library, people, presets, shelf, takes, telegram, triggers
 from .malaombra.bridge import run_node
 from .malaombra import loras as lora_files
 from .malaombra.models import FILES, FLOWS, LORAS, apply_loras
-from .malaombra.pictures import SHAPES, board, canvas, cover, crop_square, head_box, parse_colour, place, plain, resize, subject_box, within
+from .malaombra.pictures import FACTORS, LIMITS, SHAPES, board, canvas, cover, crop_square, enlarged_side, head_box, parse_colour, place, plain, resize, subject_box, within
 
 Models = io.Custom("MALAOMBRA_MODELS")
 Loras = io.Custom("MALAOMBRA_LORAS")
@@ -744,20 +744,6 @@ def enlarged_size(image, short_side: int) -> list[int]:
     return [max(16, round(value * short_side / min(width, height) / 16) * 16) for value in (width, height)]
 
 
-FACTORS = {"× 2": 2, "× 4": 4, "× 8": 8}
-LIMITS = {"2K (2048 px)": 2048, "4K (4096 px)": 4096}
-
-
-def enlarged_side(width: int, height: int, factor: int, limit: int) -> int:
-    """The short side after enlarging, or 0 when the picture is within 5% of the limit."""
-    short, long = sorted((width, height))
-    if long * 1.05 > limit:
-        return 0
-    if long * factor <= limit:
-        return round(short * factor / 16) * 16
-    return max(16, int(short * limit / long / 16) * 16)
-
-
 class EnlargeSize(io.ComfyNode):
     @classmethod
     def define_schema(cls):
@@ -968,6 +954,8 @@ class ImageStudio(io.ComfyNode):
         wanted = json.loads(request or "{}")
         flow = wanted.get("flow")
         pictures = [library.shown_picture(file, transparent=flow == "join") for file in wanted.get("pictures") or []]
+        if flow == "upscale" and wanted.get("batch"):  # one of a folder, that is not in the carousels
+            pictures = [batches.picture(wanted["batch"])]
         sheet = wanted.get("sheet") if flow == "edit" else None
         pictures = Chosen(for_a_sheet(pictures, sheet) if sheet and pictures else pictures, sheet, wanted.get("roles") or (), str(wanted.get("prompt") or ""))
         if most := wanted.get("most"):  # a test of the settings may be smaller than the picture
