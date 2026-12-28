@@ -197,12 +197,12 @@ def register():
         here(request)
         return await answer(telegram.state)
 
-    @routes.post("/malaombra/studio/telegram/{what:token|places|save|send}")
+    @routes.post("/malaombra/studio/telegram/{what:token|places|place|save|send}")
     async def telegram_do(request):
         here(request)
         data = await request.json()
         what = request.match_info["what"]
-        return await answer({"token": lambda: telegram.connect(data.get("token")), "places": telegram.places,
+        return await answer({"token": lambda: telegram.connect(data.get("token")), "places": telegram.places, "place": lambda: telegram.choose(data.get("link")),
                              "save": lambda: telegram.save(data), "send": lambda: telegram.send(data.get("filenames"))}[what])
 
     @routes.get("/malaombra/studio/models")

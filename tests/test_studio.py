@@ -1733,6 +1733,23 @@ class Telegram(unittest.TestCase):
         self.assertEqual([-100, -1, -2], [one["id"] for one in telegram.places()["places"]])
         self.assertEqual([-100, -1, -2], [one["id"] for one in telegram.places()["places"]])  # Telegram may have forgotten them
 
+    def test_a_link_says_the_place(self):
+        self.ready()
+        answer = lambda kind="channel": (200, {"ok": True, "result": {"id": -1001234567890, "type": kind, "title": "By link"}})
+        for link, asked in (("https://t.me/c/1234567890/5", "-1001234567890"), ("t.me/c/1234567890/7/9", "-1001234567890"), (" @some_place ", "@some_place"), ("https://t.me/some_place/12", "@some_place"),
+                            ("https://t.me/s/some_place", "@some_place"), ("-1001234567890", "-1001234567890")):
+            self.calls.clear()
+            self.answers["getChat"] = [answer()]
+            self.assertEqual({"id": -1001234567890, "title": "By link"}, telegram.choose(link)["place"])
+            self.assertEqual([("getChat", {"chat_id": asked})], [(call[0], call[2]) for call in self.calls])
+        self.answers["getChat"] = [answer("private")]
+        self.assertRaisesRegex(ValueError, "not a group", telegram.choose, "@some_place")
+        self.calls.clear()
+        self.assertRaisesRegex(ValueError, "invitation", telegram.choose, "https://t.me/+AbCdEfGh")
+        for wrong in ("", None, "hello", "https://example.com/c", "https://example.com/some_place"):
+            self.assertRaisesRegex(ValueError, "Paste the link", telegram.choose, wrong)
+        self.assertEqual([], self.calls)
+
     def test_wrong_settings_are_refused(self):
         for wrong in ({"place": {"id": "x"}}, {"place": {"id": True}}, {"auto": 1}, {"way": "pigeon"}, {"flows": ["character"]}, None):
             self.assertRaises(ValueError, telegram.save, wrong)

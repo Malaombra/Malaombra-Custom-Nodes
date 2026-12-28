@@ -27,6 +27,8 @@ NODE = "MalaombraTelegram"
 API = "https://api.telegram.org"
 SECRET = "Malaombra Image Studio: Telegram bot"  # the name in the Credential Manager
 TOKEN = r"\d{3,20}:[\w-]{20,100}"
+PLACES = ("group", "supergroup", "channel")
+NEWS = json.dumps(["message", "channel_post", "my_chat_member"])  # what Telegram has to tell: it remembers what another program asked for
 FLOWS = ("generate", "edit", "detailer", "join", "upscale", "background")  # those that give their pictures to the carousels
 WAYS = {"file": "document", "photo": "photo"}
 START = {"auto": False, "flows": ["upscale"], "way": "file"}
@@ -161,13 +163,28 @@ def places() -> dict:
     found = _seen.setdefault(now["bot"], {})
     if now["place"]:
         found.setdefault(now["place"]["id"], now["place"])
-    news = call("getUpdates", {"limit": 100})
+    news = call("getUpdates", {"limit": 100, "allowed_updates": NEWS})
     for _ in range(20):  # a hundred at a time; asking for the next ones drops those before
         _note(found, news)
         if len(news) < 100:
             break
-        news = call("getUpdates", {"limit": 100, "offset": news[-1]["update_id"] + 1})
+        news = call("getUpdates", {"limit": 100, "allowed_updates": NEWS, "offset": news[-1]["update_id"] + 1})
     return {"places": list(found.values())}
+
+
+def choose(text) -> dict:
+    """The place of a link: of one of its messages, or of a public group or channel. It does not need the news of Telegram."""
+    text = text.strip() if isinstance(text, str) else ""
+    private = re.search(r"(?:^|/)c/(\d{5,15})(?:/|$)", text)
+    number, public = re.fullmatch(r"-\d{5,20}", text), re.fullmatch(r"@(\w{4,40})|(?:https?://)?(?:t|telegram)\.me/(?:s/)?(\w{4,40})(?:[/?].*)?", text)
+    if re.search(r"t\.me/(\+|joinchat/)", text):
+        raise ValueError("An invitation does not say which place it is. Copy the link of a message there instead")
+    if not (private or number or public):
+        raise ValueError("Paste the link of a message of that group or channel, or its public @name")
+    chat = call("getChat", {"chat_id": int(f"-100{private[1]}") if private else int(text) if number else f"@{public[1] or public[2]}"})
+    if chat.get("type") not in PLACES:
+        raise ValueError("This is not a group or a channel")
+    return save({"place": {"id": chat["id"], "title": chat.get("title") or str(chat["id"])}})
 
 
 def _note(found: dict, news: list):
@@ -175,7 +192,7 @@ def _note(found: dict, news: list):
         for kind in ("message", "edited_message", "channel_post", "edited_channel_post", "my_chat_member"):
             said = one.get(kind) or {}
             chat = said.get("chat") or {}
-            if chat.get("type") not in ("group", "supergroup", "channel"):
+            if chat.get("type") not in PLACES:
                 continue
             if said.get("migrate_to_chat_id") or (said.get("new_chat_member") or {}).get("status") in ("left", "kicked"):
                 found.pop(chat["id"], None)
