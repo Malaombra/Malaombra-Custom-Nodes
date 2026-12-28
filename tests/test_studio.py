@@ -927,6 +927,15 @@ class Nodes(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "not on this PC"):
             images.LoadSeedvr.execute("seedvr2_7b_other.gguf")
 
+    def test_seedvr_goes_on_the_video_card_in_pieces(self):
+        from unittest import mock
+
+        images = load_nodes("images")
+        with mock.patch.object(images, "seedvr_files", lambda: ["seedvr2_7b.safetensors"]), mock.patch.object(images, "run_node", return_value=("dit",)) as run:
+            self.assertEqual(images.LoadSeedvr.execute("seedvr2_7b.safetensors").result, ("dit",))
+        given = run.call_args.kwargs
+        self.assertEqual((given["blocks_to_swap"], given["offload_device"]), (36, "cpu"))  # all of them, or a 4K picture does not fit
+
     def test_plain_background_keeps_the_subject(self):
         images = load_nodes("images")
         image, mask = torch.ones(1, 40, 40, 3), torch.zeros(1, 40, 40)

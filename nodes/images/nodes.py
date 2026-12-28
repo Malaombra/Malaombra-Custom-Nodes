@@ -833,6 +833,9 @@ def seedvr_files() -> list[str]:
     return sorted((name for name in files if name.endswith((".safetensors", ".gguf")) and "vae" not in name.lower()), key=lambda name: ("7b" not in name.lower(), "sharp" in name.lower(), name))
 
 
+EVERY_BLOCK = 36  # of the 7B model. The 3B has 32, and SeedVR counts only those that are there
+
+
 class LoadSeedvr(io.ComfyNode):
     @classmethod
     def define_schema(cls):
@@ -846,7 +849,9 @@ class LoadSeedvr(io.ComfyNode):
     def execute(cls, file) -> io.NodeOutput:
         if file not in seedvr_files():
             raise ValueError("This SeedVR model is not on this PC: choose another file or another method")
-        return io.NodeOutput(run_node("SeedVR2LoadDiTModel", model=file, device="cuda:0", offload_device="cpu")[0])
+        # One block at a time on the video card. The whole 7B model takes 15 GB there, and a square 4K picture then goes over 24 GB:
+        # Windows moves the rest to the RAM and one step lasts many minutes. In pieces it needs 13 GB, with the same pixels and the same time.
+        return io.NodeOutput(run_node("SeedVR2LoadDiTModel", model=file, device="cuda:0", offload_device="cpu", blocks_to_swap=EVERY_BLOCK)[0])
 
 
 METHODS = {"faithful (real detail)": "seedvr", "creative (invents detail)": "krea", "instant (nothing redrawn)": "rtx"}
