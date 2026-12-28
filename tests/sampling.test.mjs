@@ -15,11 +15,14 @@ test("in EDIT the switch always writes the same two settings with Qwen", () => {
   assert.deepEqual(edit(kept, false, TURBO), SLOW);
 });
 
-test("only two schedulers are offered, and one that a workflow already has stays", () => {
+test("only a few samplers and schedulers are offered, and one that a workflow already has stays", () => {
   const all = ["simple", "sgm_uniform", "karras", "beta", "normal"];
   assert.deepEqual(offered("scheduler", all, "beta"), ["simple", "beta"]);
   assert.deepEqual(offered("scheduler", all, "karras"), ["simple", "karras", "beta"]);
-  assert.deepEqual(offered("sampler_name", ["euler", "heun"], "euler"), ["euler", "heun"]);
+  const samplers = ["euler", "euler_cfg_pp", "euler_ancestral", "heun", "cfgpp_ud10_ab", "uni_pc"];
+  assert.deepEqual(offered("sampler_name", samplers, "euler"), ["euler", "euler_ancestral", "cfgpp_ud10_ab"]);
+  assert.deepEqual(offered("sampler_name", samplers, "heun"), ["euler", "euler_ancestral", "heun", "cfgpp_ud10_ab"]);
+  assert.deepEqual(offered("steps", [1, 2], 1), [1, 2]);
 });
 
 test("fields changed by hand stay while nothing is switched", () => {

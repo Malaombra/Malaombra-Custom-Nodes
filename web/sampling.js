@@ -32,6 +32,6 @@ export function settled(kept, { flow, found, turbo, now }) {
 }
 
 /** The lists that ComfyUI gives are long: only these are offered. */
-const SHOWN = { scheduler: ["simple", "beta"] };
+const SHOWN = { scheduler: ["simple", "beta"], sampler_name: ["euler", "euler_ancestral", "cfgpp_ud10_ab"] };
 /** The list of a field. One that the workflow already has stays in it. */
 export const offered = (name, all, now) => SHOWN[name] ? all.filter((one) => SHOWN[name].includes(one) || one === now) : all;
