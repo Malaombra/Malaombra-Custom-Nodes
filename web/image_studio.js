@@ -13,6 +13,7 @@ import { LORAS, modelOf } from "./models.js";
 import { offered, SAMPLING, settled } from "./sampling.js";
 import { GRID, setupGrid, testing, watchTests } from "./grid.js";
 import { again } from "./again.js";
+import { post, sendToTelegram, setupTelegram, TELEGRAM, watchTelegram } from "./telegram.js";
 import { allTexts, beginsLike, CUSTOM, FILLED, learnTexts, offerRewriting, presets, readPresets, savedFields } from "./presets.js";
 import { followModel, offerTemplate, templateOf } from "./template.js";
 
@@ -430,11 +431,12 @@ async function startAll(flow, shown, all) {
   const maker = owner(flow, "seed"), seed = maker && value(maker, "seed"), fixed = maker && !freshSeed(resultOf(flow));
   feeds[flow] = shown.map((item) => item.id);
   left[flow] = (left[flow] || 0) + all.length;
+  const album = all.length > 1 && flow !== "character" ? { id: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`, of: all.length } : undefined; // they go to Telegram together
   let asked = 0;
   try {
     for (const { pictures, turn, sheet, prompt } of all) {
       if (fixed) setValue(maker, "seed", seed + turn);
-      await start(flow, pictures, { shown: feeds[flow], sheet, prompt });
+      await start(flow, pictures, { shown: feeds[flow], sheet, prompt, album: sheet ? undefined : album });
       asked++;
     }
   } catch (error) {
@@ -447,7 +449,7 @@ const toGo = (flow) => flow === "edit" && underway.size ? sheetsLeft() : left[fl
 const waitingFor = (flow) => toGo(flow) > 1 ? ` · ${toGo(flow)} to go` : "";
 let starting = Promise.resolve();
 /** Sends pictures to one flow. Only that flow runs. `shown` are those that its INPUT shows, when they are more; `sheet` is the view of a character sheet, `prompt` that of the picture when the DETAILER goes on by itself. */
-function start(flow, items = [], { shown, sheet, prompt } = {}) {
+function start(flow, items = [], { shown, sheet, prompt, album } = {}) {
   const turn = starting.then(async () => {
     const studio = find(STUDIO), end = resultOf(flow);
     if (!end) throw new Error("This flow is not in the workflow");
@@ -482,12 +484,13 @@ function start(flow, items = [], { shown, sheet, prompt } = {}) {
       const joiner = owner("join", "layout"), layout = value(joiner, "layout");
       about.layout = layout === "custom" && about.parts === items.length ? centres(joiner, items) : layout;
     } else if (!own && flow !== "generate" && items.length === 1 && items[0].parts) Object.assign(about, { parts: items[0].parts, layout: items[0].layout });
-    const pictures = items.map((item) => item.file), request = JSON.stringify({ flow, pictures, about, draft: Boolean(studio && readBench(studio).draft), ...more, ...(flow === "generate" ? afterGenerate() : {}) });
+    const pictures = items.map((item) => item.file), request = JSON.stringify({ flow, pictures, about, draft: Boolean(studio && readBench(studio).draft), album, ...more, ...(flow === "generate" ? afterGenerate() : {}) });
     // without the seed and the notes: the same pictures are not read again for another seed
     if (studio) widget(studio, "request").value = JSON.stringify({ flow, pictures, ...more });
     widget(end, "request").value = request;
     if (studio) { studio.studioFlow = prompt && left.generate ? "generate" : flow; report(flow, `${FLOWS[flow]}${size ? ` · ${items[0].width}×${items[0].height} → ${size.join("×")}` : ""} · waiting…${waitingFor(flow)}`, "work"); }
     await app.queuePrompt(0, 1, [String(end.id)]);
+    if (album) widget(end, "request").value = JSON.stringify({ ...JSON.parse(widget(end, "request").value), album: undefined }); // only this job is of the series, not what starts later
     const wrong = Object.values(app.lastNodeErrors || {})[0]?.errors?.[0];
     if (wrong) throw new Error([wrong.message, wrong.details].filter(Boolean).join(": "));
   });
@@ -847,6 +850,16 @@ function setupStudio(node) {
   const four = (side, open) => el("button", { type: "button", className: `mlb-four${open ? "" : " back"}`, title: open ? "Show the whole folder" : "Back to one picture",
     on: { click: (event) => { event.stopPropagation(); showGrid(side, open); }, dblclick: (event) => event.stopPropagation() } }, ...Array.from({ length: open ? 4 : 1 }, () => el("i")));
 
+  async function toTelegram(items) {
+    const settings = find(TELEGRAM);
+    if (post.place) {
+      tell(`Sending ${items.length > 1 ? `${items.length} pictures` : "1 picture"} to ${post.place.title}…`, "work");
+      return sendToTelegram(items.map((item) => item.file.filename));
+    }
+    if (!settings) throw new Error("Add the node Telegram: it has the settings");
+    visit(settings, false);
+    tell("First set up TELEGRAM: the token of your bot, then the group or the channel");
+  }
   function paintSide(side) {
     const parts = sides[side], bench = readBench(node), list = listOf(node, side), item = currentOf(node, side), at = list.indexOf(item), input = side === "inputs";
     const grid = bench.grid[side] && list.length > 0, items = targets(item), drafts = items.filter((other) => !other.kept).length;
@@ -881,6 +894,7 @@ function setupStudio(node) {
         const done = item && reached(item, limit);
         return button(`Enlarge ${limit}`, (event) => enlargeTo(event, item, limit), { off: off("upscale").off || done, title: done ? `Already ${limit}` : how(`Opens ENLARGE, ready for ${LIMITS[limit]}`) });
       }), button("Remove background", (event) => use(event, "background", [item]), { ...off("background"), title: how("Opens REMOVE THE BACKGROUND with this picture") }),
+      button(items.length > 1 ? `Telegram ${items.length}` : "Telegram", () => toTelegram(items), { off: !item, title: post.place ? `Sends it to ${post.place.title}` : "Sends it to Telegram: first set up the TELEGRAM node" }),
       button("Open folder", () => ask("open", item ? item.file : {}), { title: "Shows this picture in its folder" }),
       button(items.length > 1 ? `Delete ${items.length}` : "Delete", () => askDelete(side, items), { off: !item, title: "Moves it to the Recycle Bin" }));
     if (document.activeElement !== parts.slot) {
@@ -1139,6 +1153,7 @@ function setupResult(node) {
 }
 
 const SETUPS = { [STUDIO]: setupStudio, [SLOTS]: setupSlots, [INPUT]: setupInput, [RESULT]: setupResult, [GRID]: (node) => setupGrid(node, TESTED),
+  [TELEGRAM]: (node) => setupTelegram(node, Object.fromEntries(Object.entries(FLOWS).filter(([flow]) => flow !== "character"))),
   [SHEET]: (node) => setupCharacter(node, { busy: (name) => makingFor(name) || left.character > 0, selected: () => find(STUDIO)?.studioPicked?.() || [], sent: async (id) => { await readFolder(); const studio = find(STUDIO); if (studio) { show(studio, id); visit(studio, false); } } }),
   [JOINER]: (node) => setupSheet(node, () => sent("join")) };
 
@@ -1203,10 +1218,10 @@ app.registerExtension({
     const graphToPrompt = app.graphToPrompt;
     app.graphToPrompt = async function () {
       // the Run button of ComfyUI does the last GENERATE again: with the switch and the prompt of now
-      const end = resultOf("generate"), last = end && value(end, "request");
-      if (last) try {
-        const { then, ...rest } = JSON.parse(last);
-        widget(end, "request").value = JSON.stringify({ ...rest, ...afterGenerate() });
+      const end = resultOf("generate"), studio = find(STUDIO);
+      if (end) try {
+        const { then, ...rest } = JSON.parse(value(end, "request") || "{}");
+        widget(end, "request").value = JSON.stringify({ ...rest, draft: Boolean(studio && readBench(studio).draft), ...afterGenerate() });
       } catch { /* not a request: it stays as it is */ }
       const prompt = await graphToPrompt.apply(this, arguments);
       for (const node of Object.values(prompt.output || {})) if (node.class_type === STUDIO) node.inputs.state = "";
@@ -1232,6 +1247,12 @@ app.registerExtension({
     setInterval(() => { for (const node of app.graph?._nodes || []) if (SETUPS[node.type]) node.studioRefresh?.(); }, 1500);
     setInterval(lookAtClipboard, 2000);
     watchTests(() => { for (const node of app.graph._nodes) if (node.type === GRID) node.studioRefresh?.(); });
+    watchTelegram((mine) => {
+      find(TELEGRAM)?.studioRefresh();
+      const studio = find(STUDIO);
+      if (mine) studio?.studioTell(post.text, post.kind);
+      studio?.studioPaint();
+    });
     let twins = "";
     async function lookAtFolder() {
       const studio = find(STUDIO);

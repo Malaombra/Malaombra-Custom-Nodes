@@ -10,6 +10,7 @@ import re
 import sys
 import tempfile
 import time
+from time import sleep as time_sleep  # the tests of Telegram put another one in its place
 import types
 import unittest
 
@@ -42,6 +43,8 @@ triggers = importlib.import_module("malaombra_pack.malaombra.triggers")
 routes = importlib.import_module("malaombra_pack.malaombra.routes")
 takes = importlib.import_module("malaombra_pack.malaombra.takes")
 trials = importlib.import_module("malaombra_pack.malaombra.trials")
+telegram = importlib.import_module("malaombra_pack.malaombra.telegram")
+vault = importlib.import_module("malaombra_pack.malaombra.vault")
 
 
 def picture(name="", owner=""):
@@ -1595,6 +1598,310 @@ class Library(unittest.TestCase):
         self.assertEqual(h3.stored_take("abc"), take)
         for key in (None, "", "../abc", "nope"):
             self.assertIsNone(h3.stored_take(key))
+
+
+class Vault(unittest.TestCase):
+    @unittest.skipUnless(sys.platform == "win32", "the Credential Manager is of Windows")
+    def test_a_secret_is_kept_and_forgotten(self):
+        name = f"Malaombra test {os.getpid()}"
+        self.addCleanup(vault.forget, name)
+        self.assertIsNone(vault.read(name))
+        vault.write(name, "123:synthetic-é", "@somebody")
+        self.assertEqual("123:synthetic-é", vault.read(name))
+        vault.write(name, "456:other", "@somebody")
+        self.assertEqual("456:other", vault.read(name))
+        vault.forget(name)
+        vault.forget(name)  # twice is not an error
+        self.assertIsNone(vault.read(name))
+
+
+class Telegram(unittest.TestCase):
+    """A small server answers instead of Telegram. The token is synthetic, and Windows is not asked to keep it."""
+
+    TOKEN = "123456:synthetic-token-for-the-tests"
+
+    def setUp(self):
+        Shelf.setUp(self)
+        import http.server
+        import threading
+
+        test, self.calls, self.answers, self.secrets, self.said, self.jobs = self, [], {}, {}, [], []
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                body = self.rfile.read(int(self.headers["Content-Length"]))
+                _, token, method = self.path.split("/")
+                test.calls.append((method, token, test.read_form(self.headers["Content-Type"], body)))
+                waiting = test.answers.get(method) or []
+                status, answer = waiting.pop(0) if waiting else (200, {"ok": True, "result": {"username": "synthetic_bot"} if method == "getMe" else []})
+                data = json.dumps(answer).encode()
+                self.send_response(status)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def log_message(self, *_):
+                pass
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.swap(telegram, "API", f"http://127.0.0.1:{server.server_port}")
+        self.swap(vault, "read", self.secrets.get)
+        self.swap(vault, "write", lambda name, secret, user: self.secrets.update({name: secret}))
+        self.swap(vault, "forget", lambda name: self.secrets.pop(name, None))
+        self.swap(telegram.time, "sleep", lambda seconds: self.said.append(seconds))
+        self.swap(telegram, "tell", lambda: None)
+        self.still_coming = telegram.still_coming
+        self.swap(telegram, "still_coming", lambda series: series in self.jobs)
+        self.swap(telegram, "post", telegram.Post())
+        self.swap(telegram, "_seen", {})
+        telegram.Post.PAUSE, pause = 0.05, telegram.Post.PAUSE
+        self.addCleanup(setattr, telegram.Post, "PAUSE", pause)
+
+    def swap(self, owner, name, new):
+        self.addCleanup(setattr, owner, name, getattr(owner, name))
+        setattr(owner, name, new)
+
+    @staticmethod
+    def read_form(kind, body):
+        if "urlencoded" in kind:
+            from urllib.parse import parse_qsl
+            return dict(parse_qsl(body.decode()))
+        mark, found = kind.split("boundary=")[1].encode(), {}
+        for part in body.split(b"--" + mark)[1:-1]:
+            head, data = part[2:-2].split(b"\r\n\r\n", 1)
+            name, title = re.search(rb'name="([^"]*)"(?:; filename="([^"]*)")?', head).groups()
+            found[name.decode()] = (title.decode(), data) if title else data.decode()
+        return found
+
+    def ready(self, **sending):
+        telegram.connect(self.TOKEN)
+        telegram.save({"place": {"id": -100, "title": "Synthetic"}, **sending})
+        self.calls.clear()
+
+    def drawn(self, colour, name="Edited", size=(40, 30), mode="RGB", **more):
+        from PIL import Image
+
+        path = shelf.folder(shelf.OUTPUT) / f"{name}.png"
+        Image.new(mode, size, colour).save(path, pnginfo=gallery.noted({"note": "a secret prompt"}), **more)
+        return path.name
+
+    def until(self, done):
+        end = time.time() + 10
+        while not done():
+            self.assertLess(time.time(), end, f"nothing came: {self.calls and [call[0] for call in self.calls]} {telegram.post.text}")
+            time_sleep(0.01)
+
+    def test_the_token_is_tried_and_never_written_in_a_file(self):
+        self.assertRaisesRegex(ValueError, "not a token", telegram.connect, "hello")
+        self.assertEqual([], self.calls)
+        self.answers["getMe"] = [(401, {"ok": False, "description": "Unauthorized"})]
+        with self.assertRaisesRegex(ValueError, "does not know this token") as refused:
+            telegram.connect(self.TOKEN)
+        self.assertNotIn(self.TOKEN, str(refused.exception))
+        self.assertEqual({}, self.secrets)
+        answer = telegram.connect(f"  {self.TOKEN}\n")
+        self.assertEqual("@synthetic_bot", answer["bot"])
+        self.assertEqual({telegram.SECRET: self.TOKEN}, self.secrets)
+        self.ready(auto=True)
+        self.assertNotIn("synthetic-token", json.dumps(telegram.state()) + "".join(path.read_text("utf-8") for path in shelf.root().glob("*.json")))
+        self.secrets.clear()  # somebody took it away from Windows
+        self.assertEqual("", telegram.state()["bot"])
+        self.assertEqual("Synthetic", telegram.connect(self.TOKEN)["place"]["title"])
+        self.assertIsNone(telegram.connect("")["place"])
+        self.assertEqual({}, self.secrets)
+
+    def test_no_error_shows_the_token(self):
+        self.ready()
+        telegram.API = "http://127.0.0.1:9"  # nobody answers
+        with self.assertRaisesRegex(ValueError, "does not answer") as refused:
+            telegram.call("getMe")
+        import traceback
+        self.assertNotIn("synthetic-token", "".join(traceback.format_exception(refused.exception)))
+
+    def test_the_places_of_the_bot(self):
+        self.ready()
+        chat = lambda number, kind="channel": {"id": number, "type": kind, "title": f"Place {number}"}
+        self.answers["getUpdates"] = [(200, {"ok": True, "result": [
+            {"update_id": 1, "my_chat_member": {"chat": chat(-1), "new_chat_member": {"status": "administrator"}}},
+            {"update_id": 2, "message": {"chat": chat(5, "private"), "text": "/start"}},
+            {"update_id": 3, "message": {"chat": chat(-2, "group"), "new_chat_members": []}},
+            {"update_id": 4, "channel_post": {"chat": chat(-3)}},
+            {"update_id": 5, "my_chat_member": {"chat": chat(-3), "new_chat_member": {"status": "kicked"}}}]})]
+        self.assertEqual([-100, -1, -2], [one["id"] for one in telegram.places()["places"]])
+        self.assertEqual([-100, -1, -2], [one["id"] for one in telegram.places()["places"]])  # Telegram may have forgotten them
+
+    def test_wrong_settings_are_refused(self):
+        for wrong in ({"place": {"id": "x"}}, {"place": {"id": True}}, {"auto": 1}, {"way": "pigeon"}, {"flows": ["character"]}, None):
+            self.assertRaises(ValueError, telegram.save, wrong)
+        self.assertEqual({"auto": False, "flows": ["upscale"], "way": "file", "bot": "", "place": None}, telegram.settings())
+        self.assertRaisesRegex(ValueError, "First choose", telegram.send, [self.drawn("red")])
+
+    def test_a_file_goes_whole_but_without_its_notes(self):
+        import io
+        from PIL import Image
+
+        name = self.drawn((200, 30, 40, 128), mode="RGBA")
+        self.assertIn(b"secret", shelf.find(name).read_bytes())
+        end, data = telegram.ready(shelf.find(name), "file")
+        self.assertEqual(".png", end)
+        self.assertNotIn(b"secret", data)
+        with Image.open(io.BytesIO(data)) as sent, Image.open(shelf.find(name)) as own:
+            self.assertEqual((own.mode, own.size, own.tobytes()), (sent.mode, sent.size, sent.tobytes()))
+            self.assertFalse(sent.info)
+        self.assertRaisesRegex(ValueError, "damaged", telegram.bare, shelf.find(name).read_bytes()[:-20])
+
+    def test_a_photo_of_a_phone_says_nothing_of_where_it_was(self):
+        import io
+        from PIL import Image
+
+        path = shelf.folder(shelf.INPUT) / "phone.jpg"
+        photo = Image.new("RGB", (60, 20), "blue")
+        exif = Image.Exif()
+        exif[274], exif[271] = 6, "SecretCamera"
+        photo.save(path, exif=exif, comment=b"SecretComment")
+        for way in ("file", "photo"):
+            end, data = telegram.ready(path, way)
+            self.assertEqual(".jpg", end)
+            self.assertNotIn(b"Secret", data)
+            with Image.open(io.BytesIO(data)) as sent:
+                self.assertEqual((20, 60), sent.size)
+
+    def test_a_picture_without_losses_stays_so(self):
+        import io
+        from PIL import Image
+
+        path, own = shelf.folder(shelf.INPUT) / "whole.webp", Image.effect_noise((40, 30), 90).convert("RGB")
+        own.save(path, lossless=True)
+        end, data = telegram.ready(path, "file")
+        with Image.open(io.BytesIO(data)) as sent:
+            self.assertEqual((".png", own.tobytes()), (end, sent.convert("RGB").tobytes()))
+
+    def test_a_photo_is_small_and_has_no_holes(self):
+        import io
+        from PIL import Image
+
+        end, data = telegram.ready(shelf.find(self.drawn((0, 0, 0, 0), size=(4000, 1000), mode="RGBA")), "photo")
+        with Image.open(io.BytesIO(data)) as sent:
+            self.assertEqual((".jpg", (2560, 640), "RGB"), (end, sent.size, sent.mode))
+            self.assertGreater(min(sent.getpixel((5, 5))), 250)
+        self.assertRaisesRegex(ValueError, "long and narrow", telegram.ready, shelf.find(self.drawn("red", size=(2100, 100))), "photo")
+
+    def test_the_button_sends_one_or_an_album(self):
+        self.ready()
+        telegram.send([self.drawn("red", "One")])
+        self.until(lambda: telegram.post.kind == "ok")
+        [(method, token, form)] = self.calls
+        self.assertEqual(("sendDocument", f"bot{self.TOKEN}", "-100"), (method, token, form["chat_id"]))
+        self.assertEqual("picture-1.png", form["document"][0])
+        self.assertEqual("1 picture sent to Synthetic", telegram.post.text)
+        self.assertEqual("", telegram.connect(self.TOKEN)["text"])  # a new start says nothing of before
+        self.calls.clear()
+        telegram.save({"way": "photo"})
+        telegram.send([self.drawn((shade, 0, 0), f"P{shade}") for shade in range(21)])
+        self.until(lambda: telegram.post.text.startswith("21"))
+        self.assertEqual(["sendMediaGroup", "sendMediaGroup", "sendPhoto"], [call[0] for call in self.calls])
+        media = json.loads(self.calls[0][2]["media"])
+        self.assertEqual([{"type": "photo", "media": f"attach://p{index}"} for index in range(10)], media)
+        self.assertTrue(all(f"p{index}" in self.calls[0][2] for index in range(10)))
+
+    def test_an_album_is_never_too_heavy(self):
+        self.ready()
+        self.swap(telegram, "HEAVIEST", 250)
+        self.swap(telegram, "ready", lambda path, way: (".png", b"x" * 100))
+        telegram.deliver([self.drawn((shade, 0, 0), f"P{shade}") for shade in range(5)], "file", -100)
+        self.assertEqual(["sendMediaGroup", "sendMediaGroup", "sendDocument"], [call[0] for call in self.calls])
+        self.swap(telegram, "HEAVIEST", 50)
+        self.assertRaisesRegex(ValueError, "up to 50 MB", telegram.deliver, ["P1.png"], "file", -100)
+
+    def test_one_picture_that_is_gone_does_not_stop_the_others(self):
+        self.ready()
+        names = [self.drawn((shade, 0, 0), f"P{shade}") for shade in range(4)]
+        shelf.find(names[1]).unlink()
+        shelf.find(names[2]).write_bytes(b"not a picture")
+        self.assertRaisesRegex(ValueError, "^2 of 4 sent. The picture 'P1.png' is no longer", telegram.deliver, names, "file", -100)
+        [(method, _, form)] = self.calls
+        self.assertEqual(("sendMediaGroup", 2), (method, len(json.loads(form["media"]))))
+
+    def test_only_what_a_job_makes_counts(self):
+        end = lambda album: {"class_type": "MalaombraStudioResult", "inputs": {"request": json.dumps({"album": {"id": album, "of": 3}})}}
+        graph, jobs = {"7": end("series-1"), "9": end("series-2")}, []
+        queue = types.SimpleNamespace(get_current_queue_volatile=lambda: ([], jobs))
+        server = types.ModuleType("server")
+        server.PromptServer = types.SimpleNamespace(instance=types.SimpleNamespace(prompt_queue=queue))
+        self.addCleanup(lambda old: sys.modules.update(server=old) if old else sys.modules.pop("server", None), sys.modules.get("server"))
+        sys.modules["server"] = server
+        coming = self.still_coming
+        self.assertFalse(coming("series-1"))
+        jobs.append((0, "x", graph, {}, ["7"], {}))
+        self.assertEqual((True, False), (coming("series-1"), coming("series-2")))
+
+    def test_telegram_asks_to_wait_or_the_group_has_another_number(self):
+        self.ready()
+        self.answers["sendDocument"] = [(429, {"ok": False, "description": "Too Many Requests", "parameters": {"retry_after": 7}}),
+                                        (400, {"ok": False, "description": "group chat was upgraded", "parameters": {"migrate_to_chat_id": -1007}})]
+        telegram.deliver([self.drawn("red")], "file", -100)
+        self.assertEqual([8], self.said)
+        self.assertEqual(["-100", "-100", "-1007"], [call[2]["chat_id"] for call in self.calls])
+        self.assertEqual({"id": -1007, "title": "Synthetic"}, telegram.settings()["place"])
+
+    def test_what_goes_wrong_is_said_and_the_next_one_goes(self):
+        self.ready()
+        first, second = self.drawn("red", "One"), self.drawn("blue", "Two")
+        self.answers["sendDocument"] = [(403, {"ok": False, "description": "Forbidden: bot is not a member of the channel chat"})]
+        with self.assertLogs(level="WARNING") as log:
+            telegram.send([first])
+            self.until(lambda: telegram.post.kind == "bad")
+        self.assertIn("The bot cannot write there", telegram.post.text)
+        self.assertNotIn("synthetic-token", " ".join(log.output))
+        telegram.send([second])
+        self.until(lambda: telegram.post.kind == "ok")
+
+    def test_a_flow_sends_by_itself_only_when_it_is_asked(self):
+        images = load_nodes("images")
+        make = lambda shade, flow="upscale", **asked: images.StudioResult.execute(torch.full((1, 8, 12, 3), shade), flow, json.dumps({"flow": flow, **asked}))
+        self.ready()
+        make(0.1)
+        telegram.save({"auto": True})
+        make(0.2, "edit")
+        make(0.3, draft=True)
+        self.assertIsNone(telegram.post._thread)
+        make(0.4)
+        self.until(lambda: telegram.post.kind == "ok")
+        self.assertEqual(["sendDocument"], [call[0] for call in self.calls])
+
+    def test_a_series_arrives_together(self):
+        self.ready(auto=True)
+        self.jobs.append("series-1")
+        for shade in range(2):
+            telegram.made("upscale", self.drawn((shade, 0, 0), f"A{shade}"), False, {"id": "series-1", "of": 3})
+        time_sleep(0.4)
+        self.assertEqual([], self.calls)  # the third one is still on its way
+        telegram.made("upscale", self.drawn("red", "A2"), False, {"id": "series-1", "of": 3})
+        self.until(lambda: telegram.post.kind == "ok")
+        self.assertEqual(["sendMediaGroup"], [call[0] for call in self.calls])
+        self.assertEqual("3 pictures sent to Synthetic", telegram.post.text)
+
+    def test_a_series_that_was_stopped_sends_what_it_has(self):
+        self.ready(auto=True)
+        self.jobs.append("series-2")
+        for shade in range(2):
+            telegram.made("upscale", self.drawn((shade, 0, 0), f"B{shade}"), False, {"id": "series-2", "of": 9})
+        self.jobs.clear()
+        self.until(lambda: telegram.post.text.startswith("2 pictures sent"))
+        self.assertEqual({}, telegram.post._albums)
+        telegram.made("upscale", self.drawn("red", "B9"), False, {"id": "series-3", "of": 2})
+        telegram.save({"auto": False})  # switched off while the picture waits
+        self.until(lambda: not telegram.post._albums)
+        time_sleep(0.1)
+        self.assertEqual(["sendMediaGroup"], [call[0] for call in self.calls])
+
+    def test_nothing_stops_the_flow(self):
+        self.swap(telegram, "settings", lambda: 1 / 0)
+        with self.assertLogs(level="WARNING"):
+            telegram.made("upscale", "x.png", False)
 
 
 class People(Shelf):

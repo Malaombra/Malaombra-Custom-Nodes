@@ -13,7 +13,7 @@ import torch
 from comfy_api.latest import io
 from comfy_execution.graph_utils import ExecutionBlocker
 
-from .malaombra import area, character as person, faces, library, people, presets, shelf, takes, triggers
+from .malaombra import area, character as person, faces, library, people, presets, shelf, takes, telegram, triggers
 from .malaombra.bridge import run_node
 from .malaombra import loras as lora_files
 from .malaombra.models import FILES, FLOWS, LORAS, apply_loras
@@ -1048,6 +1048,7 @@ class StudioResult(io.ComfyNode):
             return io.NodeOutput(ui={"malaombra_picture": [{
                 "flow": flow, "person": asked["person"], "filename": path.name, "score": made.get("score"), "why": made.get("why"), "width": image.shape[2], "height": image.shape[1]}]})
         path = shelf.store(image, MADE[flow], about, draft=bool(asked.get("draft")))
+        telegram.made(flow, path.name, bool(asked.get("draft")), asked.get("album"))
         return io.NodeOutput(ui={"malaombra_picture": [{
             "flow": flow, "width": image.shape[2], "height": image.shape[1],
             "file": {"filename": path.name, "type": "studio"}, "then": asked.get("then")}]})

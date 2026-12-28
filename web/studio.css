@@ -30,7 +30,7 @@
 .mlb-inside textarea { flex:1 1 0; min-width:0; min-height:40px; padding:4px 6px; border:1px solid #555; border-radius:5px; background:#1d1d1d; color:#eee; font:inherit; resize:vertical; }
 .mlb.mlb-drop { outline:2px dashed #7db7f5; outline-offset:-2px; background:#4f8fd633; }
 /* image studio */
-.mlb input[type=text] { width:100%; min-height:24px; padding:2px 6px; border:1px solid #555; border-radius:5px; background:#1d1d1d; color:#eee; font:inherit; }
+.mlb input[type=text], .mlb input[type=password] { width:100%; min-height:24px; padding:2px 6px; border:1px solid #555; border-radius:5px; background:#1d1d1d; color:#eee; font:inherit; }
 .mlb-middle { justify-content:center; }
 .mlb-line { width:1px; height:22px; margin:0 6px; background:#666; }
 .mlb-sides { flex:1 1 0; min-height:0; display:grid; grid-template-columns:1fr 1fr; gap:14px; }
@@ -112,7 +112,7 @@
 .mlb-face.same { background:#2b7a43e6; } .mlb-face.close { background:#9a6d12e6; } .mlb-face.changed { background:#a8362be6; }
 .mlb-shot.aside .mlb-face { transform:translateX(-50%) scale(.8); }
 .mlb-tile em.mlb-face { top:auto; right:8px; left:auto; bottom:26px; height:20px; padding:0 8px; transform:none; font:bold 12px Arial,sans-serif; } .mlb-tile em.mlb-face.same { background:#2b7a43e6; } .mlb-tile em.mlb-face.close { background:#9a6d12e6; } .mlb-tile em.mlb-face.changed { background:#a8362be6; }
-.mlb-bar input[type=text] { flex:0 1 180px; }
+.mlb-bar input[type=text] { flex:0 1 180px; } .mlb-bar input[type=password] { flex:1 1 0; min-width:0; }
 /* the characters: three rows on the left; the large picture and the dataset on the right */
 .mlb-halves2 { flex:1 1 0; min-height:0; display:grid; grid-template-columns:2fr 1fr 1fr; gap:14px; }
 .mlb-sheet { min-width:0; min-height:0; display:grid; grid-template-rows:repeat(3,minmax(0,1fr)); gap:10px; }

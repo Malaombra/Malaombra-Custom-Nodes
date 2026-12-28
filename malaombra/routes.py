@@ -7,7 +7,7 @@ from pathlib import Path
 import re
 import shutil
 
-from . import faces, gallery, loras, models, people, presets, shelf, trials, triggers
+from . import faces, gallery, loras, models, people, presets, shelf, telegram, trials, triggers
 from .takes import FOLDER
 
 SAVED = "MiniMax Studio"
@@ -191,6 +191,19 @@ def register():
         here(request)
         data = await request.json()
         return await answer(lambda: shelf.show(data.get("filename")) or {})
+
+    @routes.get("/malaombra/studio/telegram")
+    async def telegram_state(request):
+        here(request)
+        return await answer(telegram.state)
+
+    @routes.post("/malaombra/studio/telegram/{what:token|places|save|send}")
+    async def telegram_do(request):
+        here(request)
+        data = await request.json()
+        what = request.match_info["what"]
+        return await answer({"token": lambda: telegram.connect(data.get("token")), "places": telegram.places,
+                             "save": lambda: telegram.save(data), "send": lambda: telegram.send(data.get("filenames"))}[what])
 
     @routes.get("/malaombra/studio/models")
     async def model_files(request):
