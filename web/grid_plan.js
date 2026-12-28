@@ -18,13 +18,6 @@ export function cells(columns, rows) {
   return rows.values.flatMap((_, row) => columns.values.map((_, column) => ({ column, row, values: { ...say(rows, row), ...say(columns, column) } })));
 }
 export const named = (one) => typeof one === "boolean" ? one ? "on" : "off" : String(one);
-/** The marked names of each side, a line for each one: "sampler: euler, lcm". Without marks all of them. `marks` has "columns 0", "rows 3"… */
-export function namesOf(test, marks) {
-  return ["columns", "rows"].map((side) => {
-    const { field, label, values } = test[side], picked = values.filter((_, at) => !marks.size || marks.has(`${side} ${at}`));
-    return field && picked.length ? `${label || field}: ${picked.map(named).join(", ")}` : "";
-  }).filter(Boolean).join("\n");
-}
 /** How long, in words. */
 export const lasting = (seconds) => seconds < 90 ? `${Math.max(1, Math.round(seconds))} s` : seconds < 5400 ? `${Math.round(seconds / 60)} min` : `${(seconds / 3600).toFixed(1)} h`;
 /** The seconds of a usual picture: the middle one, so a slow sampler does not count too much. */
