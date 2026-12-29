@@ -2,7 +2,7 @@ import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
 import { clock, copy, copyPreview, el, find, groupOf, panel, run, setValue, value, viewUrl, widget, work } from "./common.js";
 import { setupLoras } from "./loras.js";
-import { testing } from "./grid.js";
+import { testing } from "./later.js";
 
 const SHOT = "MalaombraStudioShot", DIRECTOR = "MalaombraStudioDirector", SLOTS = "MalaombraSceneReferences";
 
