@@ -441,11 +441,15 @@ class Nodes(unittest.TestCase):
     def test_the_model_knows_which_picture_to_edit(self):
         images = load_nodes("images")
         text = lambda count, base, task="none", ask="Give him the hat of <image1> and <Image 2>": images.EditInstructions.execute(task, ask, base, [0] * count).result[0]
-        self.assertRegex(text(1, "3"), r"^Edit <image1>\. Give him the hat of <image1> and <Image 2>\n\nKeep the rest of <image1> .* framing\.$")  # there is no second one
-        self.assertRegex(text(3, "2"), r"^Edit <image1>\. Give him the hat of <image2> and <image1>\n\nKeep .* framing\.$")
-        self.assertRegex(text(2, "6"), r"^Edit <image1>\. Give him the hat of <image1> and <image2>\n")
-        self.assertEqual(text(3, images.NO_BASE), "Give him the hat of <image1> and <image2>")
-        self.assertRegex(text(3, "2", "all views in one picture"), r"^Edit <image1>\. Give")  # that preset was replaced by hand
+        ask = "Give him the hat of <image1> and <Image 2>"
+        for count, base in ((1, "3"), (2, "1"), (2, "6"), (3, images.NO_BASE)):
+            self.assertEqual(text(count, base), ask)  # not a word more than what the user wrote
+        self.assertEqual(text(3, "2"), "Give him the hat of <image2> and <Image 1>")
+        self.assertEqual(text(3, "2", "all views in one picture"), "Give him the hat of <image2> and <Image 1>")  # that preset was replaced by hand
+        # the base goes first to the model, so the numbers on the pictures change also in plain words
+        self.assertEqual(text(2, "2", ask="The shirt of Picture 1 on photo 2"), "The shirt of Picture 2 on photo 1")
+        self.assertEqual(text(3, "3", ask="La camicia della foto 1, il luogo dell'immagine 2, 3 bottoni"), "La camicia della foto 2, il luogo dell'immagine 3, 3 bottoni")
+        self.assertEqual(text(2, "2", ask="Like image 7, with 2 pictures"), "Like image 7, with 2 pictures")
         self.assertEqual(images.EditInstructions.execute("all views in one picture", "", "2", [0] * 3).result[1], "all views in one picture")
         # these show one person or one place: with more pictures the model is told that they go together
         for task in ("all views in one picture", "full body, one view", "face close-up", "place, four angles", "place, one view"):
@@ -453,7 +457,7 @@ class Nodes(unittest.TestCase):
             self.assertTrue("in the input image" in one and "in <image1>, <image2> and <image3>" in more and "<pictures>" not in one + more, task)
         self.assertEqual(images.EditInstructions.execute("none", "x", "1", None).result, ("x", "none"))
         told = "[The person] in <image2> is <Subject 1>. <Subject 1> is fully preserved."
-        self.assertEqual(text(2, "2", ask=told), told.replace("<image2>", "<image1>"))  # it already says what stays: no order is added
+        self.assertEqual(text(2, "2", ask=told), told.replace("<image2>", "<image1>"))
 
     def test_a_swap_reads_the_sentence_of_its_lora(self):
         images = load_nodes("images")
@@ -497,14 +501,9 @@ class Nodes(unittest.TestCase):
         self.assertFalse(bool((changed[top:bottom, left:right] & ~again).any()))
         self.assertFalse(bool(changed[:top].any() or changed[bottom:].any() or changed[:, :left].any() or changed[:, right:].any()))
 
-        # the model is told where it is in the piece that it sees
-        words = lambda mask, base="2": images.EditInstructions.execute("none", "A pin", base, given, mask).result[0]
-        corner = torch.zeros(1, 1200, 900)
-        corner[:, :80, 850:] = 1
-        self.assertEqual("Edit <image1>. A pin\n\nThe change belongs in the middle of <image1> and fits what is around it.", words(mask))
-        self.assertIn(" in the upper right part of <image1> and", words(corner))
-        for other in (words(None), words(torch.zeros(1, 1200, 900)), words(mask, images.NO_BASE)):
-            self.assertNotIn("belongs", other)
+        # the words of the user stay as they are also with a mask
+        for base in ("1", "2", images.NO_BASE):
+            self.assertEqual(images.EditInstructions.execute("none", "A pin", base, given, mask).result[0], "A pin")
 
         # it does not count for a picture of another kind, and an empty one is no mask
         for other in (edit(mask, "face close-up"), edit(mask, shape="1:1 square"), edit(mask, base=images.NO_BASE), edit(torch.zeros(1, 1200, 900))):

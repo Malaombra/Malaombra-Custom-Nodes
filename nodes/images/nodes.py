@@ -75,7 +75,6 @@ TASKS = {
         "hair and clothes of each person. Only one single view of the place is shown. Realistic scale and contact shadows."),
 }
 # MiniMax H3 Image was taught to read who is who, what stays and what changes, not orders. It knows nothing of those LoRAs
-SUBJECT = re.compile(r"<Subject\s*1>", re.IGNORECASE)
 H3_TASKS = {
     **TASKS,
     "head swap": (
@@ -109,8 +108,8 @@ NO_BASE = "none: a new picture"
 BASES = [*(str(number) for number in range(1, MOST_PICTURES + 1)), NO_BASE]
 DENOISE_HELP = ("How much of the base picture is made again. 1: all of it, as the prompt asks. Lower: the result starts from the picture and stays "
                 "closer to it. A new picture starts from the first one")
-BASE_HELP = ("With several pictures: the number of the one to edit. The result has its size, and the model is told to change that one and to take "
-             "from the others only what you ask")
+BASE_HELP = ("With several pictures: the number of the one to edit. The result has its size. Say in the prompt what to "
+             "change in it and what to take from the others: nothing is added to your words")
 
 
 class Chosen(list):
@@ -142,12 +141,18 @@ def named(text: str, count: int) -> str:
     return re.sub(r"<pictures>", names, text, flags=re.IGNORECASE)
 
 
+NUMBERED = re.compile(r"(<image\s*|\b(?:image|picture|photo|immagine|foto)\s+)(\d+)\b", re.IGNORECASE)
+
+
 def for_the_model(text: str, order: list) -> str:
-    """The names <image1>, <image2>... of the selection, with the numbers of the order in which the model sees the pictures."""
+    """The numbers of the pictures as the panel shows them, changed to those of the order in which the model sees them.
+
+    Also in plain words, such as "picture 2" or "foto 2". Nothing is added, and with the first picture as the base nothing changes.
+    """
     def renamed(found):
-        place = int(found[1]) - 1
-        return f"<image{order.index(place) + 1}>" if place in order else found[0]
-    return re.sub(r"<image\s*(\d+)>", renamed, text, flags=re.IGNORECASE)
+        place = int(found[2]) - 1
+        return f"{found[1]}{order.index(place) + 1}" if place in order else found[0]
+    return NUMBERED.sub(renamed, text) if order != sorted(order) else text
 
 
 def work_size(width: int, height: int) -> tuple[int, int]:
@@ -363,15 +368,15 @@ class EditInstructions(io.ComfyNode):
     def define_schema(cls):
         return io.Schema(
             node_id="MalaombraEditInstructions", display_name="Edit Instructions", category=STEPS,
-            description="The request for the edit. A preset only writes its text in the prompt, where you can change it.",
+            description="The request for the edit: the model reads what is in the prompt, and nothing is added to it. A preset only writes its text there, where you can change it.",
             inputs=[
                 io.Combo.Input("task", display_name="preset", options=list(TASKS), default=FREE, extra_dict={"malaombra_texts": TASK_TEXTS, "malaombra_shapes": TASK_SHAPES, "malaombra_sheets": TASK_SHEETS},
                                tooltip="Writes a ready text in the prompt. With 'none' you write all of it. The three character sheets make a whole series of pictures"),
                 io.String.Input("prompt", multiline=True, default="",
                                 tooltip="What the model reads: all of it is yours to change. The pictures are <image1>, <image2>..."),
-                Pictures.Input("pictures", optional=True, tooltip="Without a preset the model is told which one to edit, and to keep the rest of it"),
+                Pictures.Input("pictures", optional=True, tooltip="They only give their number: the model reads your words and nothing else"),
                 io.Combo.Input("base", options=BASES, default="1", tooltip=BASE_HELP),
-                io.Mask.Input("mask", optional=True, tooltip="The model is told where the change belongs")],
+                io.Mask.Input("mask", optional=True, tooltip="Not used here: the mask works in 'Size of the Edit'. It stays for the workflows that have this wire")],
             outputs=[io.String.Output(display_name="text"), io.String.Output(display_name="task")])
 
     @classmethod
@@ -399,19 +404,7 @@ class EditInstructions(io.ComfyNode):
             text = for_the_model(text, order_of(count, base))
         elif count < 2:
             raise ValueError(f"The preset '{task}' needs two pictures: the base, and one with the person to put in")
-        text = named(text, count)
-        if task == FREE and count and base is not None:
-            painted, box = area.over(mask, pictures[base])
-            told = SUBJECT.search(text)  # this way of writing already says what to edit and what stays: an order would only confuse it
-            if box:  # what is outside is safe; without the place what is added may end there, cut
-                rest = f"The change belongs in the {area.side_of(painted, box)} of <image1> and fits what is around it."
-            else:  # without these words MiniMax H3 Image often makes a new picture, that only resembles this one; with stronger ones Qwen Image may change nothing
-                rest = "Keep the rest of <image1> as it is: the people keep the same faces, skin, hair, pose and framing."
-            if not told:
-                text = f"Edit <image1>. {text}\n\n{rest}"
-            elif box:
-                text = f"{text}\n\n{rest}"
-        return io.NodeOutput(text, task)
+        return io.NodeOutput(named(text, count), task)
 
 
 class PictureSize(io.ComfyNode):

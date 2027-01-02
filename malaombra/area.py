@@ -76,16 +76,6 @@ def over(mask, picture: torch.Tensor):
     return (painted, box) if box else (None, None)
 
 
-def side_of(mask: torch.Tensor, box) -> str:
-    """Where the painted area is in its piece, in words: at the border of a picture it is not in the middle."""
-    left, top, right, bottom = box
-    rows, columns = (torch.nonzero(mask.amax(side) > 0.5).flatten() for side in (1, 0))
-    down = (int(rows[0] + rows[-1]) / 2 - top) / (bottom - top)
-    across = (int(columns[0] + columns[-1]) / 2 - left) / (right - left)
-    words = ["upper" if down < 0.4 else "lower" if down > 0.6 else "", "left" if across < 0.4 else "right" if across > 0.6 else ""]
-    return " ".join([*filter(None, words), "part"]) if any(words) else "middle"
-
-
 def fading(box) -> int:
     """How soft the edge is. It ends at four times these pixels from the painted area."""
     left, top, right, bottom = box
